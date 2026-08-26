@@ -11,7 +11,8 @@
     "Slot": "Primary",
     "Mastery": "17",
     "MaxRank": "40",
-    "Introduced": "38.5"
+    "Introduced": "38.5",
+    "InternalName": "/Lotus/Weapons/Infested/InfestedLich/LongGuns/CodaHema"
   },
   "flat_field_names": [
     "Accuracy",

@@ -11,7 +11,8 @@
     "Slot": "Melee",
     "Mastery": "14",
     "MaxRank": "40",
-    "Introduced": "30.5"
+    "Introduced": "30.5",
+    "InternalName": "/Lotus/Weapons/Corpus/Melee/ShieldAndSword/CrpHammerShield/CrpHammerShield"
   },
   "flat_field_names": [
     "Attacks",

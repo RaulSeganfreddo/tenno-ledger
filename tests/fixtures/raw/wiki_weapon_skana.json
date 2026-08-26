@@ -11,7 +11,8 @@
     "Slot": "Melee",
     "Mastery": "0",
     "MaxRank": "30",
-    "Introduced": "Vanilla"
+    "Introduced": "Vanilla",
+    "InternalName": "/Lotus/Weapons/Tenno/Melee/LongSword/LongSword"
   },
   "flat_field_names": [
     "Attacks",

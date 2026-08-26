@@ -1,0 +1,74 @@
+from collections.abc import Mapping
+from dataclasses import dataclass
+from enum import StrEnum
+
+
+class MasteryKind(StrEnum): # Does it gives mastery?
+    PER_RANK = "per_rank"
+    NONE = "none"
+
+
+class CreditGate(StrEnum): # Gilding needed?
+    NONE = "none"
+    GILDED = "gilded"
+
+
+class RankUnlock(StrEnum): # Goes beyond rank 30?
+    FIXED = "fixed" # No, max rank is 30
+    FORMA_PLUS_TWO = "forma_plus_two" # Yes, max rank > 30 (e.g. kuva weapons is 40)
+
+
+@dataclass(frozen=True)
+class SourceReference: # Signature. Where this item comes from? (e.g. DE or Wiki)
+    source: str # What source
+    external_id: str # The ID of the item in that source
+
+
+@dataclass(frozen=True)
+class ExternalId: # id of that item
+    source: str # What source
+    external_id: str # The ID of the item in that source
+    external_name: str | None = None # name that can be used to identify the item, e.g. in error messages
+
+
+@dataclass(frozen=True)
+class MasteryPolicy: # recepy on how to calculate mastery points for this item
+    kind: MasteryKind
+    max_rank: int
+    points_per_rank: int
+    credit_gate: CreditGate
+    rank_unlock: RankUnlock
+
+    def __post_init__(self) -> None: # Validate the mastery policy
+        if self.max_rank < 0:
+            raise ValueError(f"max_rank must be non-negative, got {self.max_rank}")
+        if self.points_per_rank < 0:
+            raise ValueError(
+                f"points_per_rank must be non-negative, got {self.points_per_rank}"
+            )
+        if self.kind is MasteryKind.PER_RANK and (
+            self.max_rank == 0 or self.points_per_rank == 0
+        ):
+            raise ValueError(
+                "per_rank policy requires positive max_rank and points_per_rank, "
+                f"got max_rank={self.max_rank}, points_per_rank={self.points_per_rank}"
+            )
+
+
+@dataclass(frozen=True)
+class CatalogItem: # complete information about an item in the catalog
+    id: str
+    name: str
+    category: str
+    mastery_policy: MasteryPolicy
+    is_mastery_counted: bool
+    is_modular: bool
+    external_ids: tuple[ExternalId, ...]
+    provenance: Mapping[str, SourceReference]
+    name_en: str | None = None
+    description: str | None = None
+    subcategory: str | None = None
+    variant: str | None = None
+    mastery_requirement: int | None = None
+    wiki_page: str | None = None
+    icon_id: str | None = None

@@ -9,7 +9,8 @@
     "Class": "Exalted Weapon",
     "Slot": "Primary",
     "MaxRank": "30",
-    "Introduced": "23.0"
+    "Introduced": "23.0",
+    "InternalName": "/Lotus/Powersuits/Ranger/ExaltedBow"
   },
   "flat_field_names": [
     "Accuracy",

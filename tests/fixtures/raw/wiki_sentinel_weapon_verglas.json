@@ -11,7 +11,8 @@
     "Slot": "Robotic",
     "Mastery": "0",
     "MaxRank": "30",
-    "Introduced": "29.10"
+    "Introduced": "29.10",
+    "InternalName": "/Lotus/Types/Sentinels/SentinelWeapons/SentinelFreezeRayRifle"
   },
   "flat_field_names": [
     "Accuracy",

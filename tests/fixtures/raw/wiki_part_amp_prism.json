@@ -10,7 +10,8 @@
     "Slot": "Amp",
     "Mastery": "0",
     "MaxRank": "30",
-    "Introduced": "24.2"
+    "Introduced": "24.2",
+    "InternalName": "/Lotus/Weapons/Corpus/OperatorAmplifiers/Set1/Barrel/CorpAmpSet1BarrelPartA"
   },
   "flat_field_names": [
     "Accuracy",

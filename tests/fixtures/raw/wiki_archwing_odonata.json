@@ -8,7 +8,8 @@
     "Link": "Odonata",
     "Type": "Archwing",
     "MaxRank": "30",
-    "Introduced": "15"
+    "Introduced": "15",
+    "InternalName": "/Lotus/Powersuits/Archwing/StandardJetPack/StandardJetPack"
   },
   "flat_field_names": [
     "Abilities",

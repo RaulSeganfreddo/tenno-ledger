@@ -11,7 +11,8 @@
     "Slot": "Primary",
     "Mastery": "15",
     "MaxRank": "40",
-    "Introduced": "26"
+    "Introduced": "26",
+    "InternalName": "/Lotus/Weapons/Grineer/KuvaLich/LongGuns/Ogris/KuvaOgris"
   },
   "flat_field_names": [
     "Accuracy",

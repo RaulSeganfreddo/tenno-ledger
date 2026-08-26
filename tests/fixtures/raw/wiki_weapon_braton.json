@@ -11,7 +11,8 @@
     "Slot": "Primary",
     "Mastery": "0",
     "MaxRank": "30",
-    "Introduced": "Vanilla"
+    "Introduced": "Vanilla",
+    "InternalName": "/Lotus/Weapons/Tenno/Rifle/Rifle"
   },
   "flat_field_names": [
     "Accuracy",

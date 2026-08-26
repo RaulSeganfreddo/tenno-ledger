@@ -8,7 +8,8 @@
     "Link": "Voidrig",
     "Type": "Necramech",
     "MaxRank": "40",
-    "Introduced": "29"
+    "Introduced": "29",
+    "InternalName": "/Lotus/Powersuits/EntratiMech/NechroTech"
   },
   "flat_field_names": [
     "Abilities",

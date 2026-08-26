@@ -1,0 +1,226 @@
+import dataclasses
+import json
+from pathlib import Path
+
+import pytest
+
+from tenno_ledger.data import normalize as normalize_mod
+from tenno_ledger.data.normalize import (
+    ConflictingSourceValues,
+    MissingRankData,
+    UnclassifiableItem,
+    UnknownMasteryPolicy,
+    match_records,
+    normalize_item,
+)
+from tenno_ledger.data.public_export import DeRecord, parse_record
+from tenno_ledger.data.wiki import parse_extract
+from tenno_ledger.models import CreditGate, ExternalId, MasteryKind, RankUnlock
+
+FIXTURES = Path(__file__).resolve().parent / "fixtures" / "raw"
+
+SKANA = "/Lotus/Weapons/Tenno/Melee/LongSword/LongSword"
+
+
+def load_de(stem: str) -> DeRecord:
+    raw = json.loads((FIXTURES / f"{stem}.json").read_text())
+    return parse_record(raw)
+
+
+def load_wiki(stem: str):
+    raw = json.loads((FIXTURES / f"wiki_{stem}.json").read_text())
+    return parse_extract(raw)
+
+
+def normalize(stem: str):
+    return normalize_item(load_de(stem), load_wiki(stem))
+
+
+def test_parse_conversions() -> None:
+    de = load_de("weapon_skana")
+    assert de.unique_name == SKANA
+    assert de.mastery_req == 0
+    assert de.max_level_cap is None
+    wiki = load_wiki("weapon_skana")
+    assert wiki.internal_name == SKANA
+    assert wiki.max_rank == 30
+    assert wiki.mastery == 0
+    assert wiki.class_ == "Sword"
+    assert load_de("companion_taxon").mastery_req is None
+
+
+def test_skana_standard_weapon() -> None:
+    item = normalize("weapon_skana")
+    assert item.id == f"de:{SKANA}"
+    assert item.name == "Skana"
+    assert item.category == "weapon"
+    assert item.subcategory == "melee"
+    assert item.mastery_requirement == 0
+    assert item.is_mastery_counted is True
+    assert item.is_modular is False
+    policy = item.mastery_policy
+    assert policy.kind is MasteryKind.PER_RANK
+    assert policy.max_rank == 30
+    assert policy.points_per_rank == 100
+    assert policy.credit_gate is CreditGate.NONE
+    assert policy.rank_unlock is RankUnlock.FIXED
+    assert item.external_ids == (
+        ExternalId("de", SKANA, "Skana"),
+        ExternalId("wiki", "Skana", "Skana"),
+    )
+    assert set(item.provenance) == {
+        "name",
+        "category",
+        "mastery_requirement",
+        "mastery_policy",
+    }
+    assert item.provenance["mastery_policy"].source == "wiki"
+
+
+def test_kuva_ogris_rank40() -> None:
+    item = normalize("weapon_kuva_ogris")
+    assert item.category == "weapon"
+    assert item.subcategory == "primary"
+    assert item.mastery_requirement == 15
+    assert item.mastery_policy.max_rank == 40
+    assert item.mastery_policy.points_per_rank == 100
+    assert item.mastery_policy.rank_unlock is RankUnlock.FORMA_PLUS_TWO
+
+
+def test_excalibur_warframe() -> None:
+    item = normalize("warframe_excalibur")
+    assert item.category == "warframe"
+    assert item.subcategory is None
+    assert item.mastery_policy.points_per_rank == 200
+    assert item.mastery_policy.max_rank == 30
+    assert item.mastery_policy.rank_unlock is RankUnlock.FIXED
+
+
+def test_voidrig_necramech() -> None:
+    item = normalize("necramech_voidrig")
+    assert item.category == "necramech"
+    assert item.mastery_policy.points_per_rank == 200
+    assert item.mastery_policy.max_rank == 40
+    assert item.mastery_policy.rank_unlock is RankUnlock.FORMA_PLUS_TWO
+    assert item.mastery_requirement == 0
+
+
+def test_taxon_companion_reviewed_constant_rank() -> None:
+    item = normalize("companion_taxon")
+    assert item.category == "companion"
+    assert item.mastery_policy.points_per_rank == 200
+    assert item.mastery_policy.max_rank == 30
+    assert item.mastery_requirement is None
+    assert "mastery_requirement" not in item.provenance
+    assert item.provenance["mastery_policy"].source == "reviewed"
+
+
+def test_verglas_companion_weapon() -> None:
+    item = normalize("sentinel_weapon_verglas")
+    assert item.category == "companion_weapon"
+    assert item.subcategory is None
+    assert item.mastery_policy.points_per_rank == 100
+    assert item.mastery_policy.max_rank == 30
+
+
+def test_artemis_bow_exalted() -> None:
+    item = normalize("exalted_artemis_bow")
+    assert item.category == "weapon"
+    assert item.subcategory == "exalted"
+    assert item.mastery_policy.points_per_rank == 100
+    assert item.mastery_policy.max_rank == 30
+
+
+def test_odonata_display_name_cleaned() -> None:
+    item = normalize("archwing_odonata")
+    assert item.category == "archwing"
+    assert item.name == "Odonata"
+    assert item.mastery_policy.points_per_rank == 200
+
+
+def test_amp_prism_modular_gilded() -> None:
+    item = normalize("part_amp_prism")
+    assert item.category == "modular"
+    assert item.subcategory == "amp"
+    assert item.is_modular is True
+    assert item.mastery_policy.credit_gate is CreditGate.GILDED
+    assert item.mastery_policy.max_rank == 30
+
+
+def test_match_records_pairs_by_id() -> None:
+    de_stems = [
+        "weapon_skana",
+        "weapon_braton",
+        "weapon_kuva_ogris",
+        "weapon_tenet_agendus",
+        "weapon_coda_hema",
+        "warframe_excalibur",
+        "archwing_odonata",
+        "necramech_voidrig",
+        "companion_taxon",
+        "sentinel_weapon_verglas",
+        "exalted_artemis_bow",
+        "part_amp_prism",
+        "part_zaw_grip",
+        "part_kitgun_handle",
+        "part_kdrive_deck",
+    ]
+    de_records = [load_de(stem) for stem in de_stems]
+    wiki_records = [load_wiki(stem) for stem in de_stems if (FIXTURES / f"wiki_{stem}.json").exists()]
+    result = match_records(de_records, wiki_records)
+    assert len(result.items) == 12
+    assert {de.unique_name for de, _ in result.items} == {
+        de.unique_name for de in de_records
+    } - {load_de("part_zaw_grip").unique_name, load_de("part_kitgun_handle").unique_name, load_de("part_kdrive_deck").unique_name}
+    assert {de.unique_name for de in result.unmatched} == {
+        load_de("part_zaw_grip").unique_name,
+        load_de("part_kitgun_handle").unique_name,
+        load_de("part_kdrive_deck").unique_name,
+    }
+
+
+def test_unmatched_reported_not_dropped() -> None:
+    result = match_records([load_de("part_kdrive_deck")], [])
+    assert result.items == ()
+    assert [de.unique_name for de in result.unmatched] == [
+        load_de("part_kdrive_deck").unique_name
+    ]
+
+
+def test_unknown_category_fails_closed() -> None:
+    de = DeRecord(
+        unique_name="/Lotus/Mystery/Item",
+        name="Mystery",
+        description=None,
+        mastery_req=None,
+        product_category=None,
+        slot=None,
+        max_level_cap=None,
+    )
+    with pytest.raises(UnclassifiableItem):
+        normalize_item(de, None)
+
+
+def test_unknown_policy_fails_closed(monkeypatch) -> None:
+    monkeypatch.delitem(normalize_mod.POLICIES, "warframe")
+    with pytest.raises(UnknownMasteryPolicy):
+        normalize("warframe_excalibur")
+
+
+def test_conflicting_max_rank_fails_closed() -> None:
+    de = dataclasses.replace(load_de("weapon_skana"), max_level_cap=40)
+    with pytest.raises(ConflictingSourceValues):
+        normalize_item(de, load_wiki("weapon_skana"))
+
+
+def test_conflicting_mastery_requirement_fails_closed() -> None:
+    de = dataclasses.replace(load_de("weapon_skana"), mastery_req=5)
+    with pytest.raises(ConflictingSourceValues):
+        normalize_item(de, load_wiki("weapon_skana"))
+
+
+def test_missing_rank_data_fails_closed() -> None:
+    de = load_de("warframe_excalibur")
+    wiki = dataclasses.replace(load_wiki("warframe_excalibur"), max_rank=None)
+    with pytest.raises(MissingRankData):
+        normalize_item(de, wiki)
