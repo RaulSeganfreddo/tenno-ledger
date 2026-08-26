@@ -1,0 +1,41 @@
+{
+  "module_page": "Module:Warframes/data",
+  "module_key": "Voidrig",
+  "revision_id": 2803357,
+  "revision_timestamp": "2026-08-25T22:03:14Z",
+  "fields": {
+    "Name": "Voidrig",
+    "Link": "Voidrig",
+    "Type": "Necramech",
+    "MaxRank": "40",
+    "Introduced": "29"
+  },
+  "flat_field_names": [
+    "Abilities",
+    "Armor",
+    "CodexSecret",
+    "Conclave",
+    "Description",
+    "Energy",
+    "FullImages",
+    "Health",
+    "HealthRank30",
+    "Image",
+    "InitialEnergy",
+    "InternalName",
+    "Introduced",
+    "Link",
+    "MaxRank",
+    "Name",
+    "Playstyle",
+    "Polarities",
+    "Portrait",
+    "SellPrice",
+    "Shield",
+    "ShieldRank30",
+    "Sprint",
+    "Stamina",
+    "Themes",
+    "Type"
+  ]
+}

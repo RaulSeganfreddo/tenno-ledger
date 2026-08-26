@@ -1,0 +1,40 @@
+{
+  "module_page": "Module:Weapons/data/primary",
+  "module_key": "Artemis Bow",
+  "revision_id": 2802012,
+  "revision_timestamp": "2026-08-24T15:13:54Z",
+  "fields": {
+    "Name": "Artemis Bow",
+    "Link": "Artemis Bow (Weapon)",
+    "Class": "Exalted Weapon",
+    "Slot": "Primary",
+    "MaxRank": "30",
+    "Introduced": "23.0"
+  },
+  "flat_field_names": [
+    "Accuracy",
+    "AmmoMax",
+    "AmmoPickup",
+    "AmmoType",
+    "Attacks",
+    "Class",
+    "CompatibilityTags",
+    "Conclave",
+    "GripType",
+    "Image",
+    "InternalName",
+    "Introduced",
+    "Link",
+    "Magazine",
+    "MaxRank",
+    "Name",
+    "Polarities",
+    "Reload",
+    "Slot",
+    "Traits",
+    "Trigger",
+    "Users",
+    "_IgnoreInMasteryCount",
+    "_TooltipAttackDisplay"
+  ]
+}

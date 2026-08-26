@@ -1,0 +1,40 @@
+{
+  "module_page": "Module:Weapons/data/modular",
+  "module_key": "Cantic Prism",
+  "revision_id": 2788357,
+  "revision_timestamp": "2026-06-24T05:21:57Z",
+  "fields": {
+    "Name": "Cantic Prism",
+    "Link": "Cantic Prism",
+    "Class": "Amp",
+    "Slot": "Amp",
+    "Mastery": "0",
+    "MaxRank": "30",
+    "Introduced": "24.2"
+  },
+  "flat_field_names": [
+    "Accuracy",
+    "AmmoMax",
+    "AmmoType",
+    "Attacks",
+    "Class",
+    "Conclave",
+    "Image",
+    "InternalName",
+    "Introduced",
+    "Link",
+    "Magazine",
+    "Mastery",
+    "MaxRank",
+    "Name",
+    "Polarities",
+    "Reload",
+    "ReloadDelay",
+    "ReloadRate",
+    "ReloadStyle",
+    "Slot",
+    "Traits",
+    "Trigger",
+    "_TooltipAttackDisplay"
+  ]
+}

@@ -1,0 +1,40 @@
+{
+  "module_page": "Module:Companions/data",
+  "module_key": "Taxon",
+  "revision_id": 2730571,
+  "revision_timestamp": "2026-02-15T16:16:27Z",
+  "fields": {
+    "Name": "Taxon",
+    "Link": "Taxon",
+    "Type": "Sentinel",
+    "Introduced": "19.10"
+  },
+  "flat_field_names": [
+    "Armor",
+    "BuildPrice",
+    "BuildQuantity",
+    "BuildTime",
+    "Category",
+    "CodexSecret",
+    "CompatibilityTags",
+    "Components",
+    "ConsumeOnBuild",
+    "Description",
+    "Energy",
+    "Health",
+    "Image",
+    "InternalName",
+    "Introduced",
+    "Link",
+    "Name",
+    "Polarities",
+    "ProductCategory",
+    "SellPrice",
+    "Shield",
+    "SkipBuildTimePrice",
+    "SquadPortrait",
+    "Stamina",
+    "Tradable",
+    "Type"
+  ]
+}

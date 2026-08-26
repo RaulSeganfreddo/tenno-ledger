@@ -1,0 +1,41 @@
+{
+  "module_page": "Module:Weapons/data/companion",
+  "module_key": "Verglas",
+  "revision_id": 2795006,
+  "revision_timestamp": "2026-07-22T02:59:59Z",
+  "fields": {
+    "Name": "Verglas",
+    "Link": "Verglas",
+    "Family": "Verglas",
+    "Class": "Rifle",
+    "Slot": "Robotic",
+    "Mastery": "0",
+    "MaxRank": "30",
+    "Introduced": "29.10"
+  },
+  "flat_field_names": [
+    "Accuracy",
+    "AmmoMax",
+    "AmmoType",
+    "Attacks",
+    "Class",
+    "CompatibilityTags",
+    "Conclave",
+    "Disposition",
+    "Family",
+    "Image",
+    "InternalName",
+    "Introduced",
+    "Link",
+    "Magazine",
+    "Mastery",
+    "MaxRank",
+    "Name",
+    "Reload",
+    "SellPrice",
+    "Slot",
+    "Traits",
+    "Trigger",
+    "_TooltipAttackDisplay"
+  ]
+}
