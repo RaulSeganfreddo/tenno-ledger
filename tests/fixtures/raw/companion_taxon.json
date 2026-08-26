@@ -1,0 +1,12 @@
+{
+  "uniqueName": "/Lotus/Types/Sentinels/SentinelPowersuits/TnSentinelCrossPowerSuit",
+  "name": "Taxon",
+  "health": 560,
+  "shield": 250,
+  "armor": 80,
+  "stamina": 8,
+  "power": 100,
+  "codexSecret": false,
+  "description": "With 'Assault Mode' and 'Molecular Conversion' as default Precepts, Taxon protects its owner with shield restoration. Equipped with the Artax ice-beam.",
+  "productCategory": "Sentinels"
+}

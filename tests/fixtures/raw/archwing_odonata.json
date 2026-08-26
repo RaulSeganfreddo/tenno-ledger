@@ -1,0 +1,37 @@
+{
+  "uniqueName": "/Lotus/Powersuits/Archwing/StandardJetPack/StandardJetPack",
+  "name": "<ARCHWING> Odonata",
+  "parentName": "/Lotus/Types/Game/FlightJetPackItems/PlayerFlightJetPackItem",
+  "description": "The systems built into this Archwing balance offensive capabilities with defensive countermeasures.",
+  "health": 425,
+  "shield": 430,
+  "armor": 100,
+  "stamina": 200,
+  "power": 85,
+  "codexSecret": false,
+  "masteryReq": 0,
+  "sprintSpeed": 1,
+  "abilities": [
+    {
+      "abilityUniqueName": "/Lotus/Powersuits/Archwing/ArchwingAbilities/FireShieldAbility",
+      "abilityName": "Energy Shell",
+      "description": "Forms a protective energy shell around the Warframe"
+    },
+    {
+      "abilityUniqueName": "/Lotus/Powersuits/Archwing/ArchwingAbilities/FlareCounterMeasureAbility",
+      "abilityName": "Disarray",
+      "description": "Drops flare beacons confusing incoming guided missiles."
+    },
+    {
+      "abilityUniqueName": "/Lotus/Powersuits/Archwing/ArchwingAbilities/MissileVolleyAbility",
+      "abilityName": "Seeking Fire",
+      "description": "Fires a large volley of homing missiles."
+    },
+    {
+      "abilityUniqueName": "/Lotus/Powersuits/Archwing/ArchwingAbilities/EMPPushAbility",
+      "abilityName": "Repel",
+      "description": "The Warframe emits a massive pulse of energy, stunning nearby enemies and sending them flying."
+    }
+  ],
+  "productCategory": "SpaceSuits"
+}

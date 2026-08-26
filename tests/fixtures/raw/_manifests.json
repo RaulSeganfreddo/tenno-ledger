@@ -1,0 +1,17 @@
+{
+  "weapons": {
+    "file": "ExportWeapons_en.json@00_zwapa0tHPowLsyegwAU-zw",
+    "sha256": "b22a401a96601becec489f0873daa77ac960adcc5ad1ca88a166f7cc22d044e8",
+    "bytes": 610189
+  },
+  "warframes": {
+    "file": "ExportWarframes_en.json@00_gFCc6M4iI-LF11CBMzq4FQ",
+    "sha256": "bdf38ae06af1d7e7b8a52350f2c9f8072b9ca4059e6c82c8a898dc2909177ede",
+    "bytes": 232131
+  },
+  "sentinels": {
+    "file": "ExportSentinels_en.json@00_8iGr2T9MTskXt5zeKEVNmQ",
+    "sha256": "f4c6fcc19c4b6e1bb4b8faf8ed0faf849bc31a2e4549b3fbef69b59f4a7926a5",
+    "bytes": 11675
+  }
+}
