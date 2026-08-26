@@ -3,6 +3,8 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True)
 class DeRecord:
+    """DE record filtered to catalog-relevant fields."""
+
     unique_name: str
     name: str
     description: str | None
@@ -13,6 +15,7 @@ class DeRecord:
 
 
 def parse_record(raw: dict) -> DeRecord:
+    """Build a DeRecord from a raw DE record."""
     return DeRecord(
         unique_name=raw["uniqueName"],
         name=raw["name"],
@@ -25,6 +28,7 @@ def parse_record(raw: dict) -> DeRecord:
 
 
 def _as_optional_int(value: object) -> int | None:
+    """Return int(value), or None when value is None."""
     if value is None:
         return None
     return int(value)

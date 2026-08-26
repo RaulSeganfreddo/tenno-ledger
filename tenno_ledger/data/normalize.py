@@ -13,7 +13,6 @@ from tenno_ledger.models import (
     SourceReference,
 )
 
-
 class NormalizationError(Exception):
     """Base class for normalization failures."""
 
@@ -36,6 +35,8 @@ class ConflictingSourceValues(NormalizationError):
 
 @dataclass(frozen=True)
 class MatchResult:
+    """Matched pairs and unmatched DE records."""
+
     items: tuple[tuple[DeRecord, WikiRecord], ...]
     unmatched: tuple[DeRecord, ...]
 
@@ -44,6 +45,7 @@ def match_records(
     de_records: Iterable[DeRecord],
     wiki_records: Iterable[WikiRecord],
 ) -> MatchResult:
+    """Pair DE and Wiki records by internal name."""
     by_internal_name: dict[str, WikiRecord] = {}
     for wiki in wiki_records:
         if wiki.internal_name in by_internal_name:
@@ -103,6 +105,7 @@ def normalize_item(
     wiki: WikiRecord | None,
     policies: Mapping[str, tuple[MasteryKind, int, CreditGate]] | None = None,
 ) -> CatalogItem:
+    """Combine a DE and Wiki record into a CatalogItem."""
     policy_table = policies if policies is not None else POLICIES
     category, subcategory = derive_category(de, wiki)
     try:
@@ -119,11 +122,11 @@ def normalize_item(
         credit_gate=gate,
         rank_unlock=rank_unlock,
     )
-    external_ids = [ExternalId("de", de.unique_name, de.name)]
+    external_ids = [ExternalId("de", de.unique_name, de.name)] # list of external IDs for this item, starting with the DE record
     if wiki is not None:
         wiki_external = wiki.link or wiki.name or wiki.internal_name
         external_ids.append(ExternalId("wiki", wiki_external, wiki.name))
-    provenance = {"name": SourceReference("de", de.unique_name)}
+    provenance = {"name": SourceReference("de", de.unique_name)} # map of what source provided which field.
     if wiki is not None:
         provenance["category"] = SourceReference("wiki", wiki.internal_name)
     else:
@@ -141,7 +144,7 @@ def normalize_item(
         provenance["mastery_policy"] = SourceReference("de", de.unique_name)
     else:
         provenance["mastery_policy"] = SourceReference("reviewed", f"category:{category}")
-    wiki_page = (
+    wiki_page = ( # link to the wiki page for this item, if available
         f"https://wiki.warframe.com/w/{wiki.link}"
         if wiki is not None and wiki.link
         else None
@@ -163,7 +166,8 @@ def normalize_item(
 
 
 def derive_category(de: DeRecord, wiki: WikiRecord | None) -> tuple[str, str | None]:
-    if wiki is not None:
+    """Derive category from Wiki, falling back to DE."""
+    if wiki is not None:  # wiki wins, but if it doesn't have a category, fall back to DE
         category = _wiki_category(wiki)
         if category is not None:
             return category
@@ -171,6 +175,7 @@ def derive_category(de: DeRecord, wiki: WikiRecord | None) -> tuple[str, str | N
 
 
 def _wiki_category(wiki: WikiRecord) -> tuple[str, str | None] | None:
+    """Category from Wiki fields, by priority."""
     match (wiki.class_, wiki.slot, wiki.type):
         case ("Exalted Weapon", _, _):
             return "weapon", "exalted"
@@ -203,6 +208,7 @@ _PRODUCT_CATEGORY: dict[str, tuple[str, str | None]] = {
 
 
 def _de_category(de: DeRecord) -> tuple[str, str | None]:
+    """Category from DE productCategory."""
     direct = _PRODUCT_CATEGORY.get(de.product_category)
     if direct is not None:
         return direct
@@ -255,6 +261,7 @@ def _resolve_rank_unlock(max_rank: int, category: str) -> RankUnlock:
 
 
 def _modular_subcategory(path: str) -> str | None:
+    """Detect modular subtype from the unique name path."""
     for marker, sub in MODULAR_PATH_MARKERS.items():
         if marker in path:
             return sub
@@ -262,6 +269,7 @@ def _modular_subcategory(path: str) -> str | None:
 
 
 def _clean_display_name(name: str) -> str:
+    """Strip the <ARCHWING> display-name prefix."""
     if name.startswith(_ARCHWING_PREFIX):
         return name[len(_ARCHWING_PREFIX):]
     return name

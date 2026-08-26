@@ -3,6 +3,8 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True)
 class WikiRecord:
+    """Wiki module entry with catalog-relevant fields."""
+
     internal_name: str
     name: str | None
     link: str | None
@@ -15,6 +17,7 @@ class WikiRecord:
 
 
 def parse_extract(raw: dict) -> WikiRecord:
+    """Build a WikiRecord from a wiki extract dict."""
     fields = raw.get("fields") or {}
     internal_name = fields.get("InternalName")
     if not internal_name:
@@ -33,12 +36,14 @@ def parse_extract(raw: dict) -> WikiRecord:
 
 
 def _as_optional_str(value: object) -> str | None:
+    """Return str(value), or None when value is None."""
     if value is None:
         return None
     return str(value)
 
 
 def _as_optional_int(value: object) -> int | None:
+    """Return int(value), or None when value is None."""
     if value is None:
         return None
     return int(value)
