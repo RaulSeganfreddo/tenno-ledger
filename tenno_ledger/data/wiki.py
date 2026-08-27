@@ -1,4 +1,6 @@
+import bisect
 from dataclasses import dataclass
+import re
 
 
 @dataclass(frozen=True)
@@ -14,6 +16,15 @@ class WikiRecord:
     type: str | None
     mastery: int | None
     max_rank: int | None
+
+
+_KEY_OPEN = re.compile(
+    r'^(\t+)(?:\["((?:[^"\\]|\\.)+)"\]|\[\'((?:[^\'\\]|\\.)+)\'\]|([A-Za-z_]\w*)) = \{$',
+    re.M,
+)
+_INTERNAL_NAME_LINE = re.compile(
+    r'^(\t+)InternalName = "((?:[^"\\]|\\.)+)"', re.M
+)
 
 
 def parse_extract(raw: dict) -> WikiRecord:
@@ -33,6 +44,60 @@ def parse_extract(raw: dict) -> WikiRecord:
         mastery=_as_optional_int(fields.get("Mastery")),
         max_rank=_as_optional_int(fields.get("MaxRank")),
     )
+
+
+def parse_module(lua: str) -> list[WikiRecord]:
+    """Extract all WikiRecords with an InternalName from module Lua source."""
+    opens = list(_KEY_OPEN.finditer(lua))
+    positions = [opening.start() for opening in opens]
+    records: list[WikiRecord] = []
+    seen: set[str] = set()
+    for match in _INTERNAL_NAME_LINE.finditer(lua):
+        internal_name = match.group(2)
+        if internal_name in seen:
+            continue
+        entry_depth = len(match.group(1)) - 1
+        idx = bisect.bisect_right(positions, match.start()) - 1
+        while idx >= 0 and len(opens[idx].group(1)) != entry_depth:
+            idx -= 1
+        if idx < 0:
+            continue
+        last = opens[idx]
+        end = len(lua)
+        for later in opens[idx + 1:]:
+            if len(later.group(1)) == entry_depth:
+                end = later.start()
+                break
+        entry = lua[last.end():end]
+        fields = dict(
+            re.findall(rf'^\t{{{entry_depth + 1}}}(\w+) = (.*)$', entry, re.M)
+        )
+        cleaned = {name: _clean_lua_value(value) for name, value in fields.items()}
+        seen.add(internal_name)
+        records.append(
+            WikiRecord(
+                internal_name=internal_name,
+                name=_as_optional_str(cleaned.get("Name")),
+                link=_as_optional_str(cleaned.get("Link")),
+                family=_as_optional_str(cleaned.get("Family")),
+                class_=_as_optional_str(cleaned.get("Class")),
+                slot=_as_optional_str(cleaned.get("Slot")),
+                type=_as_optional_str(cleaned.get("Type")),
+                mastery=_as_optional_int(cleaned.get("Mastery")),
+                max_rank=_as_optional_int(cleaned.get("MaxRank")),
+            )
+        )
+    return records
+
+
+def _clean_lua_value(value: str) -> str:
+    value = value.rstrip()
+    if value.endswith(","):
+        value = value[:-1]
+    value = value.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+        return value[1:-1]
+    return value
 
 
 def _as_optional_str(value: object) -> str | None:
