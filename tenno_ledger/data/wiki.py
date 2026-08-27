@@ -19,11 +19,11 @@ class WikiRecord:
 
 
 _KEY_OPEN = re.compile(
-    r'^(\t+)(?:\["((?:[^"\\]|\\.)+)"\]|\[\'((?:[^\'\\]|\\.)+)\'\]|([A-Za-z_]\w*)) = \{$',
+    r'^(\t+)(?:\["((?:[^"\\]|\\.)+)"\]|\[\'((?:[^\'\\]|\\.)+)\'\]|([A-Za-z_]\w*))\s*=\s*\{\s*$',
     re.M,
 )
 _INTERNAL_NAME_LINE = re.compile(
-    r'^(\t+)InternalName = "((?:[^"\\]|\\.)+)"', re.M
+    r'^(\t+)InternalName\s*=\s*"((?:[^"\\]|\\.)+)"', re.M
 )
 
 
@@ -51,11 +51,9 @@ def parse_module(lua: str) -> list[WikiRecord]:
     opens = list(_KEY_OPEN.finditer(lua))
     positions = [opening.start() for opening in opens]
     records: list[WikiRecord] = []
-    seen: set[str] = set()
+    seen: set[tuple[str, int]] = set()
     for match in _INTERNAL_NAME_LINE.finditer(lua):
         internal_name = match.group(2)
-        if internal_name in seen:
-            continue
         entry_depth = len(match.group(1)) - 1
         idx = bisect.bisect_right(positions, match.start()) - 1
         while idx >= 0 and len(opens[idx].group(1)) != entry_depth:
@@ -63,17 +61,21 @@ def parse_module(lua: str) -> list[WikiRecord]:
         if idx < 0:
             continue
         last = opens[idx]
+        key = last.group(2) or last.group(3) or last.group(4)
+        if (key, entry_depth) in seen:
+            continue
+        seen.add((key, entry_depth))
         end = len(lua)
-        for later in opens[idx + 1:]:
+        for later_idx in range(idx + 1, len(opens)):
+            later = opens[later_idx]
             if len(later.group(1)) == entry_depth:
                 end = later.start()
                 break
         entry = lua[last.end():end]
         fields = dict(
-            re.findall(rf'^\t{{{entry_depth + 1}}}(\w+) = (.*)$', entry, re.M)
+            re.findall(rf'^\t{{{entry_depth + 1}}}(\w+)\s*=\s*(.*)$', entry, re.M)
         )
         cleaned = {name: _clean_lua_value(value) for name, value in fields.items()}
-        seen.add(internal_name)
         records.append(
             WikiRecord(
                 internal_name=internal_name,

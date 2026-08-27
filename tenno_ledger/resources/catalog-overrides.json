@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "aliases": [
+    {
+      "de_external_id": "/Lotus/Weapons/Tenno/Melee/Warfan/PrimeQuassus/PrimeQuassusWeapon",
+      "wiki_link": "Quassus Prime",
+      "reason": "Wiki InternalName uses the TnBrokenFrame dev path; DE PrimeQuassus path is canonical."
+    },
+    {
+      "de_external_id": "/Lotus/Weapons/Grineer/KuvaLich/Melee/Ghoulsaw/KuvaGhoulSaw",
+      "wiki_link": "Kuva Ghoulsaw",
+      "reason": "Wiki InternalName uses the GrnGhoulSaw path; DE KuvaLich path is canonical."
+    },
+    {
+      "de_external_id": "/Lotus/Types/Sentinels/SentinelPowersuits/PrimeWyrmPowerSuit",
+      "wiki_link": "Wyrm/Prime",
+      "reason": "Wiki InternalName incorrectly repeats WyrmPowerSuit for Wyrm Prime; DE PrimeWyrmPowerSuit is canonical."
+    }
+  ],
+  "mastery_requirement_overrides": [
+    {
+      "item_id": "de:/Lotus/Weapons/Tenno/Pistol/AutoPistol",
+      "mastery_requirement": 2,
+      "reason": "DE masteryReq 1 is stale; Warframe Wiki Module:Weapons/data/secondary reports Mastery 2."
+    },
+    {
+      "item_id": "de:/Lotus/Powersuits/Garuda/GarudaClaws",
+      "mastery_requirement": 1,
+      "reason": "Exalted weapon tied to Garuda; Warframe Wiki Module:Weapons/data/melee reports Mastery 1."
+    },
+    {
+      "item_id": "de:/Lotus/Powersuits/Garuda/GarudaPrimeClaws",
+      "mastery_requirement": 1,
+      "reason": "Exalted weapon tied to Garuda Prime; Warframe Wiki Module:Weapons/data/melee reports Mastery 1."
+    }
+  ]
+}

@@ -112,3 +112,29 @@ def test_parse_module_skips_component_internal_names() -> None:
 def test_parse_module_ignores_entries_without_internal_name() -> None:
     by_name = records_by_internal_name(SAMPLE_LUA)
     assert len(by_name) == 5
+
+
+DUPLICATE_INTERNAL_LUA = '''\
+\tWyrm = {
+\t\tInternalName = "/Lotus/Types/Sentinels/SentinelPowersuits/WyrmPowerSuit",
+\t\tLink = "Wyrm",
+\t\tName = "Wyrm",
+\t\tType = "Sentinel"
+\t},
+\t["Wyrm Prime"] = {
+\t\tInternalName = "/Lotus/Types/Sentinels/SentinelPowersuits/WyrmPowerSuit",
+\t\tLink = "Wyrm/Prime",
+\t\tName = "Wyrm Prime",
+\t\tType = "Sentinel"
+\t}
+'''
+
+
+def test_parse_module_keeps_duplicate_internal_names_with_distinct_keys() -> None:
+    records = parse_module(DUPLICATE_INTERNAL_LUA)
+    by_link = {record.link: record for record in records}
+    assert set(by_link) == {"Wyrm", "Wyrm/Prime"}
+    assert by_link["Wyrm/Prime"].name == "Wyrm Prime"
+    assert by_link["Wyrm/Prime"].internal_name == (
+        "/Lotus/Types/Sentinels/SentinelPowersuits/WyrmPowerSuit"
+    )

@@ -11,6 +11,7 @@ from tenno_ledger.data.normalize import (
     UnclassifiableItem,
     UnknownMasteryPolicy,
     derive_category,
+    dedupe_wiki_records,
     is_excluded,
     match_records,
     normalize_item,
@@ -286,3 +287,53 @@ def test_is_excluded_crewship_weapons() -> None:
 
 def test_is_excluded_normal_weapon() -> None:
     assert is_excluded(load_de("weapon_skana")) is None
+
+
+def test_mastery_requirement_override_resolves_conflict() -> None:
+    de = dataclasses.replace(load_de("weapon_skana"), mastery_req=1)
+    wiki = dataclasses.replace(load_wiki("weapon_skana"), mastery=2)
+    with pytest.raises(ConflictingSourceValues):
+        normalize_item(de, wiki)
+    item = normalize_item(
+        de, wiki, mastery_requirement_overrides={f"de:{SKANA}": 2}
+    )
+    assert item.mastery_requirement == 2
+    assert item.provenance["mastery_requirement"].source == "reviewed"
+
+
+def test_mastery_requirement_override_applies_without_conflict() -> None:
+    item = normalize_item(
+        load_de("weapon_skana"),
+        load_wiki("weapon_skana"),
+        mastery_requirement_overrides={f"de:{SKANA}": 5},
+    )
+    assert item.mastery_requirement == 5
+    assert item.provenance["mastery_requirement"].source == "reviewed"
+
+
+def test_dedupe_wiki_records_keeps_first() -> None:
+    first = WikiRecord(
+        internal_name="/Lotus/A",
+        name="A",
+        link="A",
+        family=None,
+        class_=None,
+        slot=None,
+        type=None,
+        mastery=None,
+        max_rank=None,
+    )
+    duplicate = WikiRecord(
+        internal_name="/Lotus/A",
+        name="A (Atmosphere)",
+        link="A (Atmosphere)",
+        family=None,
+        class_=None,
+        slot=None,
+        type=None,
+        mastery=None,
+        max_rank=None,
+    )
+    kept, dropped = dedupe_wiki_records([first, duplicate])
+    assert kept == [first]
+    assert dropped == 1

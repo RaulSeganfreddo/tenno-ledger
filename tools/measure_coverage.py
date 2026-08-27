@@ -12,12 +12,18 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from tenno_ledger.data.normalize import (
     NormalizationError,
+    apply_aliases,
+    dedupe_wiki_records,
     is_excluded,
     match_records,
     normalize_item,
 )
+from tenno_ledger.data.overrides import load_overrides
 from tenno_ledger.data.public_export import parse_record
 from tenno_ledger.data.wiki import parse_module
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+OVERRIDES_PATH = PROJECT_ROOT / "tenno_ledger" / "resources" / "catalog-overrides.json"
 
 USER_AGENT = "TennoLedger/0.0.0 (development catalog probe)"
 INDEX_URL = "https://origin.warframe.com/PublicExport/index_en.txt.lzma"
@@ -91,20 +97,8 @@ def fetch_wiki_modules() -> dict[str, str]:
     return contents
 
 
-def dedupe_wiki(records: list) -> tuple[list, int]:
-    seen: set[str] = set()
-    unique: list = []
-    duplicates = 0
-    for record in records:
-        if record.internal_name in seen:
-            duplicates += 1
-        else:
-            seen.add(record.internal_name)
-            unique.append(record)
-    return unique, duplicates
-
-
 def main() -> int:
+    overrides = load_overrides(OVERRIDES_PATH)
     de_records = [parse_record(raw) for raw in fetch_de_manifests(SCRATCH)]
     excluded: list = []
     in_scope: list = []
@@ -117,7 +111,12 @@ def main() -> int:
     wiki_records: list = []
     for lua in wiki_modules.values():
         wiki_records.extend(parse_module(lua))
-    wiki_records, wiki_duplicates = dedupe_wiki(wiki_records)
+    wiki_records = apply_aliases(de_records, wiki_records, overrides.aliases)
+    wiki_records, wiki_duplicates = dedupe_wiki_records(wiki_records)
+    mr_overrides = {
+        item.item_id: item.mastery_requirement
+        for item in overrides.mastery_requirement_overrides
+    }
 
     print(f"\nDE records: {len(de_records)}")
     print(f"excluded (out of scope): {len(excluded)}")
@@ -139,7 +138,7 @@ def main() -> int:
     normalized_ok = 0
     for de, wiki in match.items:
         try:
-            normalize_item(de, wiki)
+            normalize_item(de, wiki, mastery_requirement_overrides=mr_overrides)
             normalized_ok += 1
         except NormalizationError as exc:
             kind = type(exc).__name__

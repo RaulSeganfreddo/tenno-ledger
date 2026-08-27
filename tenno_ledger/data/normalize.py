@@ -1,6 +1,7 @@
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
+from tenno_ledger.data.overrides import Alias
 from tenno_ledger.data.public_export import DeRecord
 from tenno_ledger.data.wiki import WikiRecord
 from tenno_ledger.models import (
@@ -64,6 +65,53 @@ def match_records(
     return MatchResult(tuple(items), tuple(unmatched))
 
 
+def dedupe_wiki_records(
+    wiki_records: Iterable[WikiRecord],
+) -> tuple[list[WikiRecord], int]:
+    """Drop wiki records sharing an internal name; return (kept, dropped)."""
+    seen: set[str] = set()
+    kept: list[WikiRecord] = []
+    dropped = 0
+    for record in wiki_records:
+        if record.internal_name in seen:
+            dropped += 1
+        else:
+            seen.add(record.internal_name)
+            kept.append(record)
+    return kept, dropped
+
+
+def apply_aliases(
+    de_records: Iterable[DeRecord],
+    wiki_records: Iterable[WikiRecord],
+    aliases: Iterable[Alias],
+) -> list[WikiRecord]:
+    """Correct wiki internal names using reviewed aliases.
+
+    An alias maps a DE external id to the wiki page link of the same item.
+    Only aliases whose DE record is present are applied; a missing wiki link
+    for an active alias fails closed.
+    """
+    de_ids = {de.unique_name for de in de_records}
+    corrected = list(wiki_records)
+    by_link: dict[str, int] = {}
+    for position, record in enumerate(corrected):
+        if record.link is not None:
+            by_link.setdefault(record.link, position)
+    for alias in aliases:
+        if alias.de_external_id not in de_ids:
+            continue
+        position = by_link.get(alias.wiki_link)
+        if position is None:
+            raise ConflictingSourceValues(
+                f"alias wiki_link {alias.wiki_link!r} not found "
+                f"for {alias.de_external_id}"
+            )
+        record = corrected[position]
+        corrected[position] = replace(record, internal_name=alias.de_external_id)
+    return corrected
+
+
 # Reviewed Mastery policy defaults per category. Evidence: Warframe Wiki
 # Mastery pages and game facts: weapons and companion weapons award 100
 # points per rank, Warframes/Companions/Archwings/Necramechs 200. Modular
@@ -117,9 +165,16 @@ def normalize_item(
     de: DeRecord,
     wiki: WikiRecord | None,
     policies: Mapping[str, tuple[MasteryKind, int, CreditGate]] | None = None,
+    mastery_requirement_overrides: Mapping[str, int] | None = None,
 ) -> CatalogItem:
     """Combine a DE and Wiki record into a CatalogItem."""
     policy_table = policies if policies is not None else POLICIES
+    override_id = f"de:{de.unique_name}"
+    mr_override = (
+        mastery_requirement_overrides.get(override_id)
+        if mastery_requirement_overrides is not None
+        else None
+    )
     category, subcategory = derive_category(de, wiki)
     try:
         kind, points, gate = policy_table[category]
@@ -127,7 +182,7 @@ def normalize_item(
         raise UnknownMasteryPolicy(category) from None
     max_rank = _resolve_max_rank(de, wiki, category)
     rank_unlock = _resolve_rank_unlock(max_rank, category)
-    mastery_requirement = _resolve_mastery_requirement(de, wiki)
+    mastery_requirement = _resolve_mastery_requirement(de, wiki, mr_override)
     policy = MasteryPolicy(
         kind=kind,
         max_rank=max_rank,
@@ -145,7 +200,11 @@ def normalize_item(
     else:
         provenance["category"] = SourceReference("de", de.unique_name)
     if mastery_requirement is not None:
-        if wiki is not None and wiki.mastery is not None:
+        if mr_override is not None:
+            provenance["mastery_requirement"] = SourceReference(
+                "reviewed", f"override:{override_id}"
+            )
+        elif wiki is not None and wiki.mastery is not None:
             provenance["mastery_requirement"] = SourceReference(
                 "wiki", wiki.internal_name
             )
@@ -261,8 +320,12 @@ def _resolve_max_rank(de: DeRecord, wiki: WikiRecord | None, category: str) -> i
 
 
 def _resolve_mastery_requirement(
-    de: DeRecord, wiki: WikiRecord | None
+    de: DeRecord,
+    wiki: WikiRecord | None,
+    override_value: int | None = None,
 ) -> int | None:
+    if override_value is not None:
+        return override_value
     if wiki is not None and wiki.mastery is not None:
         if de.mastery_req is not None and de.mastery_req != wiki.mastery:
             raise ConflictingSourceValues(
