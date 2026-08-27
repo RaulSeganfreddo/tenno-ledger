@@ -11,6 +11,7 @@ from tenno_ledger.data.normalize import (
     UnclassifiableItem,
     UnknownMasteryPolicy,
     derive_category,
+    is_excluded,
     match_records,
     normalize_item,
 )
@@ -276,3 +277,12 @@ def test_archwing_weapon_rank40_forma_plus_two() -> None:
     item = normalize_item(load_de("weapon_skana"), archwing_wiki("Archgun", max_rank=40))
     assert item.mastery_policy.max_rank == 40
     assert item.mastery_policy.rank_unlock is RankUnlock.FORMA_PLUS_TWO
+
+
+def test_is_excluded_crewship_weapons() -> None:
+    de = dataclasses.replace(load_de("weapon_skana"), product_category="CrewShipWeapons")
+    assert is_excluded(de) == "Railjack armaments do not award Mastery"
+
+
+def test_is_excluded_normal_weapon() -> None:
+    assert is_excluded(load_de("weapon_skana")) is None

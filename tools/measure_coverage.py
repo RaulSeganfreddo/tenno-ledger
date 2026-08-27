@@ -12,6 +12,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from tenno_ledger.data.normalize import (
     NormalizationError,
+    is_excluded,
     match_records,
     normalize_item,
 )
@@ -105,6 +106,13 @@ def dedupe_wiki(records: list) -> tuple[list, int]:
 
 def main() -> int:
     de_records = [parse_record(raw) for raw in fetch_de_manifests(SCRATCH)]
+    excluded: list = []
+    in_scope: list = []
+    for de in de_records:
+        if is_excluded(de) is not None:
+            excluded.append(de)
+        else:
+            in_scope.append(de)
     wiki_modules = fetch_wiki_modules()
     wiki_records: list = []
     for lua in wiki_modules.values():
@@ -112,13 +120,17 @@ def main() -> int:
     wiki_records, wiki_duplicates = dedupe_wiki(wiki_records)
 
     print(f"\nDE records: {len(de_records)}")
+    print(f"excluded (out of scope): {len(excluded)}")
+    excluded_by_category = Counter(de.product_category for de in excluded)
+    for category, count in excluded_by_category.most_common():
+        print(f"  {category}: {count}")
     print(f"wiki entries with InternalName: {len(wiki_records)}"
           f" ({wiki_duplicates} duplicates dropped)")
 
-    match = match_records(de_records, wiki_records)
+    match = match_records(in_scope, wiki_records)
     matched = len(match.items)
     unmatched = match.unmatched
-    rate = 100.0 * matched / len(de_records) if de_records else 0.0
+    rate = 100.0 * matched / len(in_scope) if in_scope else 0.0
     print(f"matched: {matched} ({rate:.1f}%)")
     print(f"unmatched: {len(unmatched)}")
 

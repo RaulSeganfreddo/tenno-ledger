@@ -98,6 +98,18 @@ MODULAR_PATH_MARKERS = {
     "/Hoverboard": "k_drive",
 }
 
+# Reviewed: these DE product categories are out of the v0.1 catalog scope
+# because they do not award Mastery. Evidence: Warframe Wiki "Mastery Rank"
+# page lists no Railjack armament among its Mastery sources (only Intrinsics).
+EXCLUDED_PRODUCT_CATEGORIES: dict[str, str] = {
+    "CrewShipWeapons": "Railjack armaments do not award Mastery",
+}
+
+
+def is_excluded(de: DeRecord) -> str | None:
+    """Reviewed reason when the record is out of scope, else None."""
+    return EXCLUDED_PRODUCT_CATEGORIES.get(de.product_category or "")
+
 _ARCHWING_PREFIX = "<ARCHWING> "
 
 

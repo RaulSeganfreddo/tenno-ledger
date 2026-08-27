@@ -6,7 +6,12 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from tenno_ledger.data.fixtures import load_records, load_source_metadata
-from tenno_ledger.data.normalize import NormalizationError, match_records, normalize_item
+from tenno_ledger.data.normalize import (
+    NormalizationError,
+    is_excluded,
+    match_records,
+    normalize_item,
+)
 from tenno_ledger.snapshot import build_snapshot, serialize, validate_snapshot
 
 FIXTURES_DIR = PROJECT_ROOT / "tests" / "fixtures" / "raw"
@@ -15,8 +20,10 @@ OUTPUT_PATH = PROJECT_ROOT / "tenno_ledger" / "resources" / "catalog-v1.json"
 
 def main() -> int:
     de_records, wiki_records = load_records(FIXTURES_DIR)
+    excluded = sum(1 for de in de_records if is_excluded(de) is not None)
+    in_scope = [de for de in de_records if is_excluded(de) is None]
     try:
-        match = match_records(de_records, wiki_records)
+        match = match_records(in_scope, wiki_records)
     except NormalizationError as exc:
         print(f"matching failed: {exc}", file=sys.stderr)
         return 1
@@ -38,7 +45,7 @@ def main() -> int:
     OUTPUT_PATH.parent.mkdir(parents=True, exist_ok=True)
     OUTPUT_PATH.write_text(serialize(snapshot), encoding="utf-8")
     print(f"wrote {OUTPUT_PATH}")
-    print(f"matched: {len(match.items)}, unmatched: {len(match.unmatched)}")
+    print(f"matched: {len(match.items)}, unmatched: {len(match.unmatched)}, excluded: {excluded}")
     for de in match.unmatched:
         print(f"  unmatched: {de.unique_name}")
     return 0
