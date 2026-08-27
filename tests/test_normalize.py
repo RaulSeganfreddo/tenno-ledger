@@ -10,11 +10,12 @@ from tenno_ledger.data.normalize import (
     MissingRankData,
     UnclassifiableItem,
     UnknownMasteryPolicy,
+    derive_category,
     match_records,
     normalize_item,
 )
 from tenno_ledger.data.public_export import DeRecord, parse_record
-from tenno_ledger.data.wiki import parse_extract
+from tenno_ledger.data.wiki import WikiRecord, parse_extract
 from tenno_ledger.models import CreditGate, ExternalId, MasteryKind, RankUnlock
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "raw"
@@ -224,3 +225,54 @@ def test_missing_rank_data_fails_closed() -> None:
     wiki = dataclasses.replace(load_wiki("warframe_excalibur"), max_rank=None)
     with pytest.raises(MissingRankData):
         normalize_item(de, wiki)
+
+
+def archwing_wiki(slot: str, max_rank: int = 30) -> WikiRecord:
+    return WikiRecord(
+        internal_name="/Lotus/Test/ArchwingWeapon",
+        name="Test Archgun",
+        link="Test Archgun",
+        family=None,
+        class_="Rifle",
+        slot=slot,
+        type=None,
+        mastery=0,
+        max_rank=max_rank,
+    )
+
+
+def test_archwing_weapon_derive_from_wiki_slot() -> None:
+    for slot, expected_sub in (
+        ("Archgun", "archgun"),
+        ("Archgun (Atmosphere)", "archgun"),
+        ("Archmelee", "archmelee"),
+    ):
+        wiki = archwing_wiki(slot)
+        assert derive_category(load_de("weapon_skana"), wiki) == (
+            "archwing_weapon",
+            expected_sub,
+        )
+
+
+def test_archwing_weapon_derive_from_de_product_category() -> None:
+    for product, expected in (
+        ("SpaceGuns", ("archwing_weapon", "archgun")),
+        ("SpaceMelee", ("archwing_weapon", "archmelee")),
+    ):
+        de = dataclasses.replace(load_de("weapon_skana"), product_category=product)
+        assert derive_category(de, None) == expected
+
+
+def test_archwing_weapon_policy_standard() -> None:
+    item = normalize_item(load_de("weapon_skana"), archwing_wiki("Archgun"))
+    assert item.category == "archwing_weapon"
+    assert item.subcategory == "archgun"
+    assert item.mastery_policy.points_per_rank == 100
+    assert item.mastery_policy.max_rank == 30
+    assert item.mastery_policy.rank_unlock is RankUnlock.FIXED
+
+
+def test_archwing_weapon_rank40_forma_plus_two() -> None:
+    item = normalize_item(load_de("weapon_skana"), archwing_wiki("Archgun", max_rank=40))
+    assert item.mastery_policy.max_rank == 40
+    assert item.mastery_policy.rank_unlock is RankUnlock.FORMA_PLUS_TWO

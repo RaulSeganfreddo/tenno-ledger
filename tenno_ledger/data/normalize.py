@@ -75,6 +75,7 @@ POLICIES: dict[str, tuple[MasteryKind, int, CreditGate]] = {
     "companion": (MasteryKind.PER_RANK, 200, CreditGate.NONE),
     "companion_weapon": (MasteryKind.PER_RANK, 100, CreditGate.NONE),
     "archwing": (MasteryKind.PER_RANK, 200, CreditGate.NONE),
+    "archwing_weapon": (MasteryKind.PER_RANK, 100, CreditGate.NONE),
     "necramech": (MasteryKind.PER_RANK, 200, CreditGate.NONE),
     "modular": (MasteryKind.PER_RANK, 100, CreditGate.GILDED),
 }
@@ -83,7 +84,7 @@ POLICIES: dict[str, tuple[MasteryKind, int, CreditGate]] = {
 COMPANION_MAX_RANK = 30
 
 # Reviewed: rank-40 unlocks the +2 ranks per Forma only for these families.
-RANK40_CATEGORIES = frozenset({"weapon", "necramech"})
+RANK40_CATEGORIES = frozenset({"weapon", "archwing_weapon", "necramech"})
 
 COMPANION_TYPES = frozenset(
     {"Sentinel", "Kavat", "Kubrow", "Moa", "Hound", "Predasite", "Vulpaphyla"}
@@ -183,6 +184,10 @@ def _wiki_category(wiki: WikiRecord) -> tuple[str, str | None] | None:
             return "modular", "amp"
         case (_, "Robotic", _):
             return "companion_weapon", None
+        case (_, "Archgun" | "Archgun (Atmosphere)", _):
+            return "archwing_weapon", "archgun"
+        case (_, "Archmelee", _):
+            return "archwing_weapon", "archmelee"
         case (_, "Primary" | "Secondary" | "Melee", _):
             return "weapon", wiki.slot.lower()
         case (_, _, "Warframe"):
@@ -204,6 +209,8 @@ _PRODUCT_CATEGORY: dict[str, tuple[str, str | None]] = {
     "KubrowPets": ("companion", None),
     "SentinelWeapons": ("companion_weapon", None),
     "LongGuns": ("weapon", "primary"),
+    "SpaceGuns": ("archwing_weapon", "archgun"),
+    "SpaceMelee": ("archwing_weapon", "archmelee"),
 }
 
 
