@@ -1,11 +1,29 @@
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from datetime import datetime, timezone
 from enum import StrEnum
 import json
 
-from tenno_ledger.models import CatalogItem, CreditGate, ExternalId, MasteryKind, RankUnlock
+from tenno_ledger.jsonutil import (
+    JsonShapeError,
+    optional_int,
+    optional_str,
+    require_bool,
+    require_int,
+    require_list,
+    require_object,
+    require_str,
+)
+from tenno_ledger.models import (
+    CatalogItem,
+    CreditGate,
+    ExternalId,
+    MasteryKind,
+    MasteryPolicy,
+    RankUnlock,
+    SourceReference,
+)
+from tenno_ledger.timeutil import is_utc_timestamp, utc_now
 
 SCHEMA_VERSION = 1
 
@@ -55,7 +73,7 @@ def build_snapshot(
 ) -> Snapshot:
     """Sort items by id and wrap them in a Snapshot."""
     if generated_at is None:
-        generated_at = _utc_now()
+        generated_at = utc_now()
     return Snapshot(
         schema_version=SCHEMA_VERSION,
         generated_at=generated_at,
@@ -125,7 +143,7 @@ def validate_snapshot(snapshot: Snapshot) -> tuple[SnapshotViolation, ...]:
                 f"schema_version {snapshot.schema_version}, expected {SCHEMA_VERSION}",
             )
         )
-    if not _is_utc_timestamp(snapshot.generated_at):
+    if not is_utc_timestamp(snapshot.generated_at):
         violations.append(
             SnapshotViolation(
                 SnapshotRule.TIMESTAMP,
@@ -140,7 +158,7 @@ def validate_snapshot(snapshot: Snapshot) -> tuple[SnapshotViolation, ...]:
                     f"source metadata incomplete: {source.name!r}",
                 )
             )
-        if source.retrieved_at and not _is_utc_timestamp(source.retrieved_at):
+        if source.retrieved_at and not is_utc_timestamp(source.retrieved_at):
             violations.append(
                 SnapshotViolation(
                     SnapshotRule.TIMESTAMP,
@@ -236,23 +254,166 @@ def _source_to_dict(source: SourceMetadata) -> dict:
     }
 
 
-_RFC3339_FORMATS = (
-    "%Y-%m-%dT%H:%M:%SZ",
-    "%Y-%m-%dT%H:%M:%S.%fZ",
-)
+def source_to_dict(source: SourceMetadata) -> dict:
+    """Serialize a SourceMetadata into the snapshot contract shape."""
+    return _source_to_dict(source)
 
 
-def _is_utc_timestamp(value: str) -> bool:
-    if not value:
-        return False
-    for fmt in _RFC3339_FORMATS:
-        try:
-            datetime.strptime(value, fmt)
-        except ValueError:
-            continue
-        return True
-    return False
+def provenance_to_json(provenance: Mapping[str, SourceReference]) -> str:
+    """Serialize a provenance map into stable JSON for database storage."""
+    return json.dumps(
+        {
+            field: {"source": reference.source, "external_id": reference.external_id}
+            for field, reference in sorted(provenance.items())
+        },
+        sort_keys=True,
+        ensure_ascii=False,
+    )
 
 
-def _utc_now() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+class SnapshotParseError(ValueError):
+    """Snapshot JSON is malformed or contains invalid typed values.
+
+    The snapshot is untrusted input: every field is type-checked before
+    it is accepted. Semantic contract violations are reported separately
+    by validate_snapshot().
+    """
+
+
+def deserialize_snapshot(text: str) -> Snapshot:
+    """Parse snapshot JSON text into a Snapshot of domain objects."""
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise SnapshotParseError(f"snapshot is not valid JSON: {exc}") from exc
+    try:
+        if not isinstance(payload, dict):
+            raise JsonShapeError("snapshot root must be an object")
+        schema_version = require_int(payload, "schema_version", "snapshot")
+        generated_at = require_str(payload, "generated_at", "snapshot")
+        if not is_utc_timestamp(generated_at):
+            raise JsonShapeError(
+                f"snapshot.generated_at {generated_at!r} is not a UTC timestamp"
+            )
+        sources = _parse_sources(payload, "snapshot")
+        items = _parse_items(payload, "snapshot")
+    except JsonShapeError as exc:
+        raise SnapshotParseError(str(exc)) from exc
+    return Snapshot(
+        schema_version=schema_version,
+        generated_at=generated_at,
+        sources=sources,
+        items=items,
+    )
+
+
+def _parse_sources(payload: dict, ctx: str) -> tuple[SourceMetadata, ...]:
+    raw_sources = require_list(payload, "sources", ctx)
+    sources: list[SourceMetadata] = []
+    for index, raw in enumerate(raw_sources):
+        if not isinstance(raw, dict):
+            raise JsonShapeError(f"{ctx}.sources[{index}] must be an object")
+        source_ctx = f"{ctx}.sources[{index}]"
+        sources.append(
+            SourceMetadata(
+                name=require_str(raw, "name", source_ctx),
+                url=optional_str(raw, "url", source_ctx) or "",
+                revision=optional_str(raw, "revision", source_ctx) or "",
+                retrieved_at=optional_str(raw, "retrieved_at", source_ctx) or "",
+                sha256=optional_str(raw, "sha256", source_ctx) or "",
+            )
+        )
+    return tuple(sources)
+
+
+def _parse_items(payload: dict, ctx: str) -> tuple[CatalogItem, ...]:
+    raw_items = require_list(payload, "items", ctx)
+    items: list[CatalogItem] = []
+    for index, raw in enumerate(raw_items):
+        if not isinstance(raw, dict):
+            raise JsonShapeError(f"{ctx}.items[{index}] must be an object")
+        items.append(_parse_item(raw, f"{ctx}.items[{index}]"))
+    return tuple(items)
+
+
+def _parse_item(raw: dict, ctx: str) -> CatalogItem:
+    policy = _parse_policy(raw.get("mastery_policy"), ctx)
+    external_ids = _parse_external_ids(raw, ctx)
+    provenance = _parse_provenance(raw, ctx)
+    item_id = require_str(raw, "id", ctx)
+    name = require_str(raw, "name", ctx)
+    category = require_str(raw, "category", ctx)
+    return CatalogItem(
+        id=item_id,
+        name=name,
+        category=category,
+        mastery_policy=policy,
+        is_mastery_counted=require_bool(raw, "is_mastery_counted", ctx),
+        is_modular=require_bool(raw, "is_modular", ctx),
+        external_ids=external_ids,
+        provenance=provenance,
+        name_en=optional_str(raw, "name_en", ctx),
+        description=optional_str(raw, "description", ctx),
+        subcategory=optional_str(raw, "subcategory", ctx),
+        variant=optional_str(raw, "variant", ctx),
+        mastery_requirement=optional_int(
+            raw, "mastery_requirement", ctx, minimum=0
+        ),
+        wiki_page=optional_str(raw, "wiki_page", ctx),
+        icon_id=optional_str(raw, "icon_id", ctx),
+    )
+
+
+def _parse_policy(raw, ctx: str) -> MasteryPolicy:
+    if not isinstance(raw, dict):
+        raise JsonShapeError(f"{ctx}.mastery_policy must be an object")
+    policy_ctx = f"{ctx}.mastery_policy"
+    try:
+        kind = MasteryKind(require_str(raw, "kind", policy_ctx))
+        credit_gate = CreditGate(require_str(raw, "credit_gate", policy_ctx))
+        rank_unlock = RankUnlock(require_str(raw, "rank_unlock", policy_ctx))
+    except ValueError as exc:
+        raise JsonShapeError(f"{policy_ctx} has an unknown enum value: {exc}") from exc
+    max_rank = require_int(raw, "max_rank", policy_ctx, minimum=0)
+    points_per_rank = require_int(raw, "points_per_rank", policy_ctx, minimum=0)
+    try:
+        return MasteryPolicy(
+            kind=kind,
+            max_rank=max_rank,
+            points_per_rank=points_per_rank,
+            credit_gate=credit_gate,
+            rank_unlock=rank_unlock,
+        )
+    except ValueError as exc:
+        raise JsonShapeError(f"{policy_ctx} is invalid: {exc}") from exc
+
+
+def _parse_external_ids(raw: dict, ctx: str) -> tuple[ExternalId, ...]:
+    raw_external_ids = require_list(raw, "external_ids", ctx)
+    external_ids: list[ExternalId] = []
+    for index, value in enumerate(raw_external_ids):
+        if not isinstance(value, dict):
+            raise JsonShapeError(f"{ctx}.external_ids[{index}] must be an object")
+        external_ctx = f"{ctx}.external_ids[{index}]"
+        external_ids.append(
+            ExternalId(
+                source=require_str(value, "source", external_ctx),
+                external_id=require_str(value, "external_id", external_ctx),
+                external_name=optional_str(value, "external_name", external_ctx),
+            )
+        )
+    return tuple(external_ids)
+
+
+def _parse_provenance(raw: dict, ctx: str) -> dict[str, SourceReference]:
+    raw_provenance = require_object(raw, "provenance", ctx)
+    provenance: dict[str, SourceReference] = {}
+    for field, value in raw_provenance.items():
+        field_ctx = f"{ctx}.provenance.{field}"
+        if not isinstance(value, dict):
+            raise JsonShapeError(f"{field_ctx} must be an object")
+        provenance[field] = SourceReference(
+            source=require_str(value, "source", field_ctx),
+            external_id=require_str(value, "external_id", field_ctx),
+        )
+    return provenance

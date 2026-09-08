@@ -14,5 +14,9 @@ dependencies = [
 [tool.setuptools.packages.find]
 include = ["tenno_ledger*"]
 
+[tool.setuptools.package-data]
+tenno_ledger = ["resources/*.json", "migrations/*.sql"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]

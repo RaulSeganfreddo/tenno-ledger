@@ -1,0 +1,378 @@
+import re
+import sqlite3
+from collections.abc import Iterable
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+
+from tenno_ledger.mastery import progress_violations
+from tenno_ledger.models import CatalogItem, MasteryPolicy, UserItemProgress
+from tenno_ledger.timeutil import utc_now
+
+_MIGRATION_NAME = re.compile(r"^(\d+)_[A-Za-z0-9_]+\.sql$")
+
+
+class DatabaseError(Exception):
+    """Database operation failed."""
+
+
+class MigrationError(DatabaseError):
+    """Schema migrations could not be applied."""
+
+
+class ProgressValidationError(ValueError):
+    """A progress write violates the domain Mastery rules."""
+
+
+def connect(path: Path) -> sqlite3.Connection:
+    """Open a thread-owned connection with the required pragmas.
+
+    The connection runs in autocommit mode: every write transaction must
+    be opened explicitly with transaction() or the migration scripts.
+    """
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    connection = sqlite3.connect(path, isolation_level=None)
+    connection.row_factory = sqlite3.Row
+    connection.execute("PRAGMA foreign_keys = ON")
+    connection.execute("PRAGMA busy_timeout = 5000")
+    return connection
+
+
+@contextmanager
+def transaction(connection: sqlite3.Connection):
+    """Run a block in one explicit IMMEDIATE transaction."""
+    connection.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+    except BaseException:
+        connection.rollback()
+        raise
+    else:
+        connection.commit()
+
+
+def create_backup(connection: sqlite3.Connection, backups_dir: Path) -> Path:
+    """Back up the live database with Connection.backup().
+
+    Never copy an open database file while another connection may write
+    to it. A failed backup must prevent the operation that requested it
+    (migration or restore) from starting.
+    """
+    backups_dir = Path(backups_dir)
+    backups_dir.mkdir(parents=True, exist_ok=True)
+    target_path = backups_dir / f"data-{_backup_timestamp()}.db"
+    target = sqlite3.connect(target_path)
+    try:
+        connection.backup(target)
+    finally:
+        target.close()
+    return target_path
+
+
+def _backup_timestamp() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H-%M-%S.%fZ")
+
+
+def discover_migrations(migrations_dir: Path) -> list[tuple[int, Path]]:
+    """List migration files as (version, path) pairs in order.
+
+    Rejects files whose names do not match NNN_name.sql, duplicated
+    versions, and version gaps.
+    """
+    migrations_dir = Path(migrations_dir)
+    found: list[tuple[int, Path]] = []
+    for path in sorted(migrations_dir.glob("*.sql")):
+        match = _MIGRATION_NAME.match(path.name)
+        if match is None:
+            raise MigrationError(
+                f"migration file has an invalid name: {path.name}"
+            )
+        found.append((int(match.group(1)), path))
+    found.sort(key=lambda entry: entry[0])
+    versions = [version for version, _ in found]
+    if len(set(versions)) != len(versions):
+        raise MigrationError(f"duplicate migration versions: {versions}")
+    expected = list(range(1, len(versions) + 1))
+    if versions != expected:
+        raise MigrationError(
+            f"migration versions must be contiguous from 1, got {versions}"
+        )
+    return found
+
+
+def apply_migrations(
+    connection: sqlite3.Connection,
+    migrations_dir: Path,
+    backups_dir: Path,
+) -> list[int]:
+    """Apply pending migrations in order and return the applied versions.
+
+    A timestamped backup is created before the first pending migration
+    and must succeed or no migration runs. The database stays on the
+    last working schema when a migration fails.
+    """
+    if connection.in_transaction:
+        raise MigrationError(
+            "cannot apply migrations while a transaction is open"
+        )
+    applied = _applied_versions(connection)
+    migrations = discover_migrations(migrations_dir)
+    file_versions = {version for version, _ in migrations}
+    unknown = sorted(applied - file_versions)
+    if unknown:
+        raise MigrationError(
+            f"database contains migrations unknown to this build: {unknown}"
+        )
+    if applied:
+        expected = set(range(1, max(applied) + 1))
+        if applied != expected:
+            raise MigrationError(
+                f"applied migrations are out of order: {sorted(applied)}"
+            )
+    applied_now: list[int] = []
+    pending = [(version, path) for version, path in migrations if version not in applied]
+    if not pending:
+        return applied_now
+    create_backup(connection, backups_dir)
+    for version, path in pending:
+        script = path.read_text(encoding="utf-8")
+        try:
+            connection.executescript(script)
+        except sqlite3.Error as exc:
+            if connection.in_transaction:
+                connection.rollback()
+            raise MigrationError(
+                f"migration {version} ({path.name}) failed: {exc}"
+            ) from exc
+        applied_now.append(version)
+    return applied_now
+
+
+def _applied_versions(connection: sqlite3.Connection) -> set[int]:
+    row = connection.execute(
+        "SELECT name FROM sqlite_master "
+        "WHERE type = 'table' AND name = 'schema_migrations'"
+    ).fetchone()
+    if row is None:
+        if _has_any_table(connection):
+            raise MigrationError(
+                "database has tables but no schema_migrations table"
+            )
+        return set()
+    return {
+        result["version"]
+        for result in connection.execute(
+            "SELECT version FROM schema_migrations"
+        )
+    }
+
+
+def _has_any_table(connection: sqlite3.Connection) -> bool:
+    row = connection.execute(
+        "SELECT name FROM sqlite_master "
+        "WHERE type = 'table' AND name NOT LIKE 'sqlite_%' "
+        "LIMIT 1"
+    ).fetchone()
+    return row is not None
+
+
+# --- Personal progress operations ------------------------------------------
+
+
+def upsert_progress(
+    connection: sqlite3.Connection,
+    progress: UserItemProgress,
+    *,
+    policy: MasteryPolicy | None = None,
+    catalog_item: CatalogItem | None = None,
+) -> None:
+    """Insert or update one personal progress row after validation.
+
+    policy enables full Mastery validation against the active catalog.
+    Without a policy (missing or unresolved catalog identity) the record
+    is stored unvalidated by design; basic range checks still apply and
+    the UI must mark such items as not validated.
+    """
+    if progress.highest_credited_rank < 0:
+        raise ProgressValidationError(
+            f"highest_credited_rank must be non-negative, "
+            f"got {progress.highest_credited_rank} on {progress.item_id!r}"
+        )
+    if progress.forma_count < 0:
+        raise ProgressValidationError(
+            f"forma_count must be non-negative, "
+            f"got {progress.forma_count} on {progress.item_id!r}"
+        )
+    if policy is not None:
+        violations = progress_violations(
+            policy,
+            highest_credited_rank=progress.highest_credited_rank,
+            gilded=progress.gilded,
+            forma_count=progress.forma_count,
+        )
+        if violations:
+            detail = "; ".join(
+                f"{violation.rule}: {violation.message}"
+                for violation in violations
+            )
+            raise ProgressValidationError(
+                f"progress for {progress.item_id!r} violates Mastery rules: {detail}"
+            )
+    name_hint = catalog_item.name if catalog_item is not None else None
+    category_hint = (
+        catalog_item.category if catalog_item is not None else None
+    )
+    connection.execute(
+        """
+        INSERT INTO user_item_progress (
+            item_id, highest_credited_rank, owned, crafted, gilded,
+            forma_count, priority, ignored, notes,
+            last_known_name, last_known_category, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(item_id) DO UPDATE SET
+            highest_credited_rank = excluded.highest_credited_rank,
+            owned = excluded.owned,
+            crafted = excluded.crafted,
+            gilded = excluded.gilded,
+            forma_count = excluded.forma_count,
+            priority = excluded.priority,
+            ignored = excluded.ignored,
+            notes = excluded.notes,
+            last_known_name = COALESCE(
+                excluded.last_known_name, user_item_progress.last_known_name
+            ),
+            last_known_category = COALESCE(
+                excluded.last_known_category, user_item_progress.last_known_category
+            ),
+            updated_at = excluded.updated_at
+        """,
+        (
+            progress.item_id,
+            progress.highest_credited_rank,
+            int(progress.owned),
+            int(progress.crafted),
+            int(progress.gilded),
+            progress.forma_count,
+            progress.priority,
+            int(progress.ignored),
+            progress.notes,
+            name_hint,
+            category_hint,
+            utc_now(),
+        ),
+    )
+
+
+def get_progress(
+    connection: sqlite3.Connection, item_id: str
+) -> UserItemProgress | None:
+    row = connection.execute(
+        "SELECT * FROM user_item_progress WHERE item_id = ?", (item_id,)
+    ).fetchone()
+    return _row_to_progress(row) if row is not None else None
+
+
+def list_progress(connection: sqlite3.Connection) -> list[UserItemProgress]:
+    rows = connection.execute(
+        "SELECT * FROM user_item_progress ORDER BY item_id"
+    ).fetchall()
+    return [_row_to_progress(row) for row in rows]
+
+
+@dataclass(frozen=True)
+class ProgressExportRow:
+    """One progress row with the identity hints for JSON export."""
+
+    progress: UserItemProgress
+    identity_name: str | None
+    identity_category: str | None
+
+
+def export_rows(connection: sqlite3.Connection) -> list[ProgressExportRow]:
+    """Progress rows ordered by item_id, hints preferring the catalog.
+
+    The catalog name/category is used when the item resolves; otherwise
+    the stored last-known hints are used. Restored unresolved rows carry
+    their hints in last_known_name / last_known_category.
+    """
+    rows = connection.execute(
+        """
+        SELECT p.*, c.name AS catalog_name, c.category AS catalog_category
+        FROM user_item_progress AS p
+        LEFT JOIN catalog_items AS c ON c.id = p.item_id
+        ORDER BY p.item_id
+        """
+    ).fetchall()
+    result: list[ProgressExportRow] = []
+    for row in rows:
+        progress = _row_to_progress(row)
+        catalog_name = row["catalog_name"]
+        catalog_category = row["catalog_category"]
+        result.append(
+            ProgressExportRow(
+                progress=progress,
+                identity_name=(
+                    catalog_name if catalog_name is not None else row["last_known_name"]
+                ),
+                identity_category=(
+                    catalog_category
+                    if catalog_category is not None
+                    else row["last_known_category"]
+                ),
+            )
+        )
+    return result
+
+
+def replace_all_progress(
+    connection: sqlite3.Connection,
+    items: Iterable[tuple[UserItemProgress, str | None, str | None]],
+) -> None:
+    """Replace every personal row (restore semantics).
+
+    items yields (progress, last_known_name, last_known_category). The
+    caller wraps the call in one transaction and creates a backup before
+    it. Catalog tables are never touched here.
+    """
+    connection.execute("DELETE FROM user_item_progress")
+    for progress, name_hint, category_hint in items:
+        connection.execute(
+            """
+            INSERT INTO user_item_progress (
+                item_id, highest_credited_rank, owned, crafted, gilded,
+                forma_count, priority, ignored, notes,
+                last_known_name, last_known_category, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                progress.item_id,
+                progress.highest_credited_rank,
+                int(progress.owned),
+                int(progress.crafted),
+                int(progress.gilded),
+                progress.forma_count,
+                progress.priority,
+                int(progress.ignored),
+                progress.notes,
+                name_hint,
+                category_hint,
+                progress.updated_at,
+            ),
+        )
+
+
+def _row_to_progress(row: sqlite3.Row) -> UserItemProgress:
+    return UserItemProgress(
+        item_id=row["item_id"],
+        highest_credited_rank=row["highest_credited_rank"],
+        owned=bool(row["owned"]),
+        crafted=bool(row["crafted"]),
+        gilded=bool(row["gilded"]),
+        forma_count=row["forma_count"],
+        priority=row["priority"],
+        ignored=bool(row["ignored"]),
+        notes=row["notes"],
+        updated_at=row["updated_at"],
+    )

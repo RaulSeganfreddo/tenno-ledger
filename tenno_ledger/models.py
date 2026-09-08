@@ -86,3 +86,25 @@ class CatalogItem:
     mastery_requirement: int | None = None
     wiki_page: str | None = None
     icon_id: str | None = None
+
+
+@dataclass(frozen=True)
+class UserItemProgress:
+    """Personal progress for one canonical item.
+
+    highest_credited_rank is the greatest rank that awarded Mastery, not
+    the item's current rank after Forma. owned is present-tense inventory
+    state; no implication is enforced between owned, crafted, gilded, and
+    highest_credited_rank.
+    """
+
+    item_id: str
+    highest_credited_rank: int = 0
+    owned: bool = False
+    crafted: bool = False
+    gilded: bool = False
+    forma_count: int = 0
+    priority: int | None = None
+    ignored: bool = False
+    notes: str | None = None
+    updated_at: str | None = None  # UTC RFC 3339; set when the row is written
