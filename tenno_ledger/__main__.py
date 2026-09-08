@@ -1,5 +1,6 @@
-def main() -> None:
-    print("Tenno Ledger")
+import sys
+
+from tenno_ledger.app import main
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

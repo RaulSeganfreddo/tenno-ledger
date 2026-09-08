@@ -6,8 +6,20 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from tenno_ledger.mastery import progress_violations
-from tenno_ledger.models import CatalogItem, MasteryPolicy, UserItemProgress
+from tenno_ledger.mastery import (
+    earned_mastery,
+    is_mastered,
+    maximum_mastery,
+    progress_violations,
+)
+from tenno_ledger.models import (
+    CatalogItem,
+    CreditGate,
+    MasteryKind,
+    MasteryPolicy,
+    RankUnlock,
+    UserItemProgress,
+)
 from tenno_ledger.timeutil import utc_now
 
 _MIGRATION_NAME = re.compile(r"^(\d+)_[A-Za-z0-9_]+\.sql$")
@@ -265,6 +277,22 @@ def upsert_progress(
     )
 
 
+def set_progress_owned(
+    connection: sqlite3.Connection, item_id: str, owned: bool
+) -> None:
+    """Toggle inventory ownership on an existing progress row.
+
+    Updating ownership alone never needs policy validation, so this
+    operation stays valid even for restored rows that currently violate
+    Mastery rules.
+    """
+    connection.execute(
+        "UPDATE user_item_progress SET owned = ?, updated_at = ? "
+        "WHERE item_id = ?",
+        (int(owned), utc_now(), item_id),
+    )
+
+
 def get_progress(
     connection: sqlite3.Connection, item_id: str
 ) -> UserItemProgress | None:
@@ -376,3 +404,268 @@ def _row_to_progress(row: sqlite3.Row) -> UserItemProgress:
         notes=row["notes"],
         updated_at=row["updated_at"],
     )
+
+
+# --- Read-side domain views for the UI -------------------------------------
+
+
+@dataclass(frozen=True)
+class CatalogOverviewRow:
+    """One catalog row joined with personal progress, ready to display."""
+
+    item_id: str
+    name: str
+    category: str | None
+    mastery_kind: str | None
+    max_rank: int | None
+    points_per_rank: int | None
+    credit_gate: str | None
+    rank_unlock: str | None
+    is_mastery_counted: bool | None
+    is_modular: bool | None
+    mastery_requirement: int | None
+    is_active: bool | None
+    unresolved: bool
+    has_progress: bool
+    highest_credited_rank: int
+    owned: bool
+    crafted: bool
+    gilded: bool
+    forma_count: int
+    priority: int | None
+    ignored: bool
+    notes: str | None
+    updated_at: str | None
+    max_mastery: int
+    earned_mastery: int
+    mastered: bool | None
+
+
+def catalog_overview(connection: sqlite3.Connection) -> list[CatalogOverviewRow]:
+    """Rows for the Catalog page.
+
+    Includes every active catalog item (with or without progress), every
+    inactive catalog item that still has progress, and every progress
+    record whose catalog identity is missing entirely (unresolved).
+    """
+    projection = """
+        SELECT
+            COALESCE(c.id, p.item_id) AS item_id,
+            c.name, c.category, c.mastery_kind, c.max_rank,
+            c.points_per_rank, c.credit_gate, c.rank_unlock,
+            c.is_mastery_counted, c.is_modular, c.mastery_requirement,
+            c.is_active,
+            p.highest_credited_rank, p.owned, p.crafted, p.gilded,
+            p.forma_count, p.priority, p.ignored, p.notes,
+            p.last_known_name, p.last_known_category, p.updated_at
+    """
+    rows = connection.execute(
+        projection
+        + """
+        FROM catalog_items AS c
+        LEFT JOIN user_item_progress AS p ON p.item_id = c.id
+        WHERE c.is_active = 1
+        UNION ALL
+        """
+        + projection
+        + """
+        FROM user_item_progress AS p
+        LEFT JOIN catalog_items AS c ON c.id = p.item_id
+        WHERE c.id IS NULL OR c.is_active = 0
+        """
+    ).fetchall()
+    overview = [_overview_from_row(row) for row in rows]
+    return sorted(
+        overview,
+        key=lambda row: (row.unresolved, row.name.casefold(), row.item_id),
+    )
+
+
+def get_catalog_overview(
+    connection: sqlite3.Connection, item_id: str
+) -> CatalogOverviewRow | None:
+    """One overview row by canonical item id, or None."""
+    for row in catalog_overview(connection):
+        if row.item_id == item_id:
+            return row
+    return None
+
+
+def _overview_from_row(row: sqlite3.Row) -> CatalogOverviewRow:
+    policy = _policy_from_row(row)
+    has_progress = row["updated_at"] is not None
+    rank = 0 if row["highest_credited_rank"] is None else row["highest_credited_rank"]
+    if policy is None:
+        max_mastery = 0
+        earned = 0
+        mastered = None
+    else:
+        max_mastery = maximum_mastery(policy)
+        earned = earned_mastery(policy, rank)
+        mastered = is_mastered(policy, rank)
+    unresolved = row["name"] is None
+    display_name = row["name"] or row["last_known_name"] or row["item_id"]
+    return CatalogOverviewRow(
+        item_id=row["item_id"],
+        name=display_name,
+        category=row["category"],
+        mastery_kind=row["mastery_kind"],
+        max_rank=row["max_rank"],
+        points_per_rank=row["points_per_rank"],
+        credit_gate=row["credit_gate"],
+        rank_unlock=row["rank_unlock"],
+        is_mastery_counted=None if unresolved else bool(row["is_mastery_counted"]),
+        is_modular=None if unresolved else bool(row["is_modular"]),
+        mastery_requirement=row["mastery_requirement"],
+        is_active=None if unresolved else bool(row["is_active"]),
+        unresolved=unresolved,
+        has_progress=has_progress,
+        highest_credited_rank=rank,
+        owned=bool(row["owned"]),
+        crafted=bool(row["crafted"]),
+        gilded=bool(row["gilded"]),
+        forma_count=row["forma_count"] if row["forma_count"] is not None else 0,
+        priority=row["priority"],
+        ignored=bool(row["ignored"]),
+        notes=row["notes"],
+        updated_at=row["updated_at"],
+        max_mastery=max_mastery,
+        earned_mastery=earned,
+        mastered=mastered,
+    )
+
+
+def _policy_from_row(row: sqlite3.Row) -> MasteryPolicy | None:
+    if row["mastery_kind"] is None:
+        return None
+    return MasteryPolicy(
+        kind=MasteryKind(row["mastery_kind"]),
+        max_rank=row["max_rank"],
+        points_per_rank=row["points_per_rank"],
+        credit_gate=CreditGate(row["credit_gate"]),
+        rank_unlock=RankUnlock(row["rank_unlock"]),
+    )
+
+
+@dataclass(frozen=True)
+class MasteryTotals:
+    """Catalog-wide totals over Mastery-counted equipment.
+
+    The labels used by the UI are "Tracked equipment Mastery" and
+    "Remaining Mastery in this catalog": these totals never claim to be
+    account Mastery or a distance to the next Mastery Rank.
+    """
+
+    catalog_items: int
+    tracked_items: int
+    tracked_mastery: int
+    earned_mastery: int
+    remaining_mastery: int
+    mastered_items: int
+    owned_items: int
+    ignored_items: int
+    unresolved_items: int
+
+
+def mastery_totals(connection: sqlite3.Connection) -> MasteryTotals:
+    """Compute catalog-wide totals over active Mastery-counted items."""
+    catalog_items = 0
+    tracked_items = 0
+    tracked_mastery = 0
+    earned = 0
+    mastered_items = 0
+    owned_items = 0
+    ignored_items = 0
+    for row in connection.execute(
+        """
+        SELECT c.mastery_kind, c.max_rank, c.points_per_rank,
+               c.credit_gate, c.rank_unlock, c.is_mastery_counted,
+               p.highest_credited_rank, p.owned, p.ignored
+        FROM catalog_items AS c
+        LEFT JOIN user_item_progress AS p ON p.item_id = c.id
+        WHERE c.is_active = 1
+        """
+    ):
+        catalog_items += 1
+        if bool(row["owned"]):
+            owned_items += 1
+        if bool(row["ignored"]):
+            ignored_items += 1
+        if not bool(row["is_mastery_counted"]):
+            continue
+        tracked_items += 1
+        policy = MasteryPolicy(
+            kind=MasteryKind(row["mastery_kind"]),
+            max_rank=row["max_rank"],
+            points_per_rank=row["points_per_rank"],
+            credit_gate=CreditGate(row["credit_gate"]),
+            rank_unlock=RankUnlock(row["rank_unlock"]),
+        )
+        rank = row["highest_credited_rank"] if row["highest_credited_rank"] is not None else 0
+        tracked_mastery += maximum_mastery(policy)
+        earned += earned_mastery(policy, rank)
+        if is_mastered(policy, rank) is True:
+            mastered_items += 1
+    unresolved = connection.execute(
+        """
+        SELECT COUNT(*) AS n
+        FROM user_item_progress AS p
+        LEFT JOIN catalog_items AS c ON c.id = p.item_id
+        WHERE c.id IS NULL
+        """
+    ).fetchone()["n"]
+    return MasteryTotals(
+        catalog_items=catalog_items,
+        tracked_items=tracked_items,
+        tracked_mastery=tracked_mastery,
+        earned_mastery=earned,
+        remaining_mastery=tracked_mastery - earned,
+        mastered_items=mastered_items,
+        owned_items=owned_items,
+        ignored_items=ignored_items,
+        unresolved_items=unresolved,
+    )
+
+
+def overview_policy(row: CatalogOverviewRow) -> MasteryPolicy | None:
+    """The Mastery policy behind an overview row, or None when unresolved."""
+    if row.mastery_kind is None:
+        return None
+    return MasteryPolicy(
+        kind=MasteryKind(row.mastery_kind),
+        max_rank=row.max_rank if row.max_rank is not None else 0,
+        points_per_rank=row.points_per_rank if row.points_per_rank is not None else 0,
+        credit_gate=CreditGate(row.credit_gate),
+        rank_unlock=RankUnlock(row.rank_unlock),
+    )
+
+
+def hint_catalog_item(row: CatalogOverviewRow) -> CatalogItem | None:
+    """A minimal catalog item carrying display hints for progress writes.
+
+    Resolved overview rows come from the active catalog; unresolved rows
+    have no catalog identity and therefore no hint item.
+    """
+    if row.unresolved or row.category is None:
+        return None
+    policy = overview_policy(row)
+    if policy is None:
+        return None
+    return CatalogItem(
+        id=row.item_id,
+        name=row.name,
+        category=row.category,
+        mastery_policy=policy,
+        is_mastery_counted=bool(row.is_mastery_counted),
+        is_modular=bool(row.is_modular),
+        external_ids=(),
+        provenance={},
+    )
+
+
+def latest_snapshot(connection: sqlite3.Connection):
+    """The most recently applied catalog snapshot row, or None."""
+    return connection.execute(
+        "SELECT sha256, schema_version, generated_at, applied_at "
+        "FROM catalog_snapshots ORDER BY applied_at DESC LIMIT 1"
+    ).fetchone()

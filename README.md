@@ -1,8 +1,16 @@
 # Tenno Ledger
 
-Tenno Ledger is a planned local desktop application for tracking Mastery-bearing equipment in Warframe. It is designed for personal use on Arch Linux, keeps player progress on the local machine, and does not require a Warframe account integration or an online backend.
+Tenno Ledger is a personal, local-first desktop application (in
+development) for tracking Mastery-bearing equipment in Warframe. It is
+designed for personal use on Arch Linux, keeps player progress on the
+local machine, and does not require a Warframe account integration or an
+online backend.
 
-The project is currently in the documentation and data-research stage. There is no runnable application yet.
+The project is in the v0.1 development stage. A minimal offline desktop
+UI runs on the bundled representative catalog with local SQLite
+persistence, JSON export/restore, and safe catalog installation. The
+full catalog build, broader v0.1 acceptance work, and later releases
+remain.
 
 ## Product direction
 
@@ -32,7 +40,7 @@ python -m tenno_ledger
 
 ## Arch Linux development environment
 
-Install the runtime and development tools from the official repositories. The corresponding package pages are [python](https://archlinux.org/packages/core/x86_64/python/), [pyside6](https://archlinux.org/packages/extra/x86_64/pyside6/), [python-requests](https://archlinux.org/packages/extra/any/python-requests/), and [python-pytest](https://archlinux.org/packages/extra/any/python-pytest/).
+Install the runtime and development tools from the official repositories. The corresponding package pages are [python](https://archlinux.org/packages/core/x86_64/python/), [pyside6](https://archlinux.org/packages/extra/x86_64/pyside6/), [python-requests](https://archlinux.org/packages/extra/any/python-requests/), [python-pytest](https://archlinux.org/packages/extra/any/python-pytest/), and [python-pytest-qt](https://archlinux.org/packages/extra/any/python-pytest-qt/).
 
 ```bash
 sudo pacman -S --needed \
@@ -40,6 +48,8 @@ sudo pacman -S --needed \
   pyside6 \
   python-requests \
   python-pytest \
+  python-pytest-qt \
+  python-typing-extensions \
   git
 ```
 

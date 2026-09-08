@@ -18,12 +18,12 @@ def test_runtime_modules_import() -> None:
         __import__(module_name)
 
 
-def test_package_entry_point_runs() -> None:
+def test_package_entry_point_prints_version() -> None:
     result = subprocess.run(
-        [sys.executable, "-m", "tenno_ledger"],
+        [sys.executable, "-m", "tenno_ledger", "--version"],
         cwd=PROJECT_ROOT,
         capture_output=True,
         text=True,
         check=True,
     )
-    assert result.stdout.strip() == "Tenno Ledger"
+    assert result.stdout.strip() == "Tenno Ledger 0.0.0"
