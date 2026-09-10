@@ -551,6 +551,20 @@ def _policy_from_row(row: sqlite3.Row) -> MasteryPolicy | None:
 class MasteryTotals:
     """Catalog-wide totals over Mastery-counted equipment.
 
+    The two families of numbers have different scopes, by contract:
+
+    - catalog shape (`catalog_items`, `tracked_items`, `tracked_mastery`)
+      describes what the active installed catalog contains;
+    - personal totals (`earned_mastery`, `mastered_items`,
+      `owned_items`) also cover items that were tombstoned, as long as
+      their catalog identity is still known, so progress never silently
+      leaves the headline number. `earned_inactive_mastery` and
+      `inactive_tracked_items` describe that portion.
+
+    Ignored items are excluded from every aggregate; `ignored_items`
+    reports them separately. `remaining_mastery` is always computed
+    inside the active catalog.
+
     The labels used by the UI are "Tracked equipment Mastery" and
     "Remaining Mastery in this catalog": these totals never claim to be
     account Mastery or a distance to the next Mastery Rank.
@@ -560,40 +574,50 @@ class MasteryTotals:
     tracked_items: int
     tracked_mastery: int
     earned_mastery: int
+    earned_inactive_mastery: int
     remaining_mastery: int
     mastered_items: int
     owned_items: int
     ignored_items: int
+    inactive_tracked_items: int
     unresolved_items: int
 
 
 def mastery_totals(connection: sqlite3.Connection) -> MasteryTotals:
-    """Compute catalog-wide totals over active Mastery-counted items."""
+    """Compute catalog-wide totals over Mastery-counted equipment.
+
+    Inactive items still carrying progress stay in the earned and
+    mastered totals; the active catalog alone defines tracked maximum,
+    remaining Mastery, and the Dashboard progress bar. Ignored items are
+    skipped here and only surfaced through ``ignored_items``.
+    """
     catalog_items = 0
     tracked_items = 0
     tracked_mastery = 0
-    earned = 0
+    earned_active = 0
+    earned_inactive = 0
     mastered_items = 0
     owned_items = 0
-    ignored_items = 0
+    inactive_tracked_items = 0
     for row in connection.execute(
         """
-        SELECT c.mastery_kind, c.max_rank, c.points_per_rank,
+        SELECT c.is_active, c.mastery_kind, c.max_rank, c.points_per_rank,
                c.credit_gate, c.rank_unlock, c.is_mastery_counted,
                p.highest_credited_rank, p.owned, p.ignored
         FROM catalog_items AS c
         LEFT JOIN user_item_progress AS p ON p.item_id = c.id
-        WHERE c.is_active = 1
         """
     ):
-        catalog_items += 1
-        if bool(row["owned"]):
-            owned_items += 1
+        active = bool(row["is_active"])
+        has_progress = row["highest_credited_rank"] is not None
+        if active:
+            catalog_items += 1
         if bool(row["ignored"]):
-            ignored_items += 1
+            continue
+        if row["owned"] is not None and bool(row["owned"]):
+            owned_items += 1
         if not bool(row["is_mastery_counted"]):
             continue
-        tracked_items += 1
         policy = MasteryPolicy(
             kind=MasteryKind(row["mastery_kind"]),
             max_rank=row["max_rank"],
@@ -601,11 +625,22 @@ def mastery_totals(connection: sqlite3.Connection) -> MasteryTotals:
             credit_gate=CreditGate(row["credit_gate"]),
             rank_unlock=RankUnlock(row["rank_unlock"]),
         )
-        rank = row["highest_credited_rank"] if row["highest_credited_rank"] is not None else 0
-        tracked_mastery += maximum_mastery(policy)
-        earned += earned_mastery(policy, rank)
+        if active:
+            tracked_items += 1
+            tracked_mastery += maximum_mastery(policy)
+        rank = row["highest_credited_rank"] if has_progress else 0
+        earned = earned_mastery(policy, rank)
+        if active:
+            earned_active += earned
+        else:
+            earned_inactive += earned
+            if has_progress:
+                inactive_tracked_items += 1
         if is_mastered(policy, rank) is True:
             mastered_items += 1
+    ignored_items = connection.execute(
+        "SELECT COUNT(*) AS n FROM user_item_progress WHERE ignored = 1"
+    ).fetchone()["n"]
     unresolved = connection.execute(
         """
         SELECT COUNT(*) AS n
@@ -618,11 +653,13 @@ def mastery_totals(connection: sqlite3.Connection) -> MasteryTotals:
         catalog_items=catalog_items,
         tracked_items=tracked_items,
         tracked_mastery=tracked_mastery,
-        earned_mastery=earned,
-        remaining_mastery=tracked_mastery - earned,
+        earned_mastery=earned_active + earned_inactive,
+        earned_inactive_mastery=earned_inactive,
+        remaining_mastery=tracked_mastery - earned_active,
         mastered_items=mastered_items,
         owned_items=owned_items,
         ignored_items=ignored_items,
+        inactive_tracked_items=inactive_tracked_items,
         unresolved_items=unresolved,
     )
 

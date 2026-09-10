@@ -64,11 +64,7 @@ class DashboardPage(QWidget):
             stats_layout.addWidget(QLabel(label), row, 0)
             stats_layout.addWidget(self._stats[key], row, 1)
 
-        self._note = QLabel(
-            "Totals cover Mastery-counted equipment in the installed catalog "
-            "only. They are not account Mastery and not a distance to the "
-            "next Mastery Rank."
-        )
+        self._note = QLabel()
         self._note.setWordWrap(True)
 
         layout = QVBoxLayout(self)
@@ -79,14 +75,19 @@ class DashboardPage(QWidget):
         layout.addWidget(stats_group)
         layout.addWidget(self._note)
         layout.addStretch(1)
+        self.refresh()
 
     def refresh(self) -> None:
         totals = database.mastery_totals(self._connection)
         self._earned_value.setText(f"{totals.earned_mastery:,}")
         self._remaining_value.setText(f"{totals.remaining_mastery:,}")
+        # The bar tracks the active catalog only: earned Mastery from
+        # tombstoned items is reported by the headline number and the
+        # note, not by a ratio that could exceed the active maximum.
+        earned_in_catalog = totals.earned_mastery - totals.earned_inactive_mastery
         maximum = max(1, totals.tracked_mastery)
         self._progress.setRange(0, maximum)
-        self._progress.setValue(totals.earned_mastery)
+        self._progress.setValue(earned_in_catalog)
         labels = {
             "catalog_items": totals.catalog_items,
             "tracked_items": totals.tracked_items,
@@ -97,6 +98,7 @@ class DashboardPage(QWidget):
         }
         for key, value in labels.items():
             self._stats[key].setText(f"{value:,}")
+        self._note.setText(_note_text(totals))
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
@@ -110,3 +112,25 @@ def _value_label() -> QLabel:
     font.setBold(True)
     label.setFont(font)
     return label
+
+
+def _note_text(totals) -> str:
+    """Transparency note describing what the displayed totals cover."""
+    lines = [
+        "Totals cover Mastery-counted equipment known to the installed "
+        "catalog. They are not account Mastery and not a distance to the "
+        "next Mastery Rank."
+    ]
+    if totals.earned_inactive_mastery > 0:
+        lines.append(
+            f"Tracked equipment Mastery includes "
+            f"{totals.earned_inactive_mastery:,} Mastery from "
+            f"{totals.inactive_tracked_items:,} item(s) no longer in the "
+            f"active catalog; the bar covers active items only."
+        )
+    if totals.ignored_items > 0:
+        lines.append(
+            f"{totals.ignored_items:,} ignored item(s) are excluded from "
+            f"these totals."
+        )
+    return " ".join(lines)

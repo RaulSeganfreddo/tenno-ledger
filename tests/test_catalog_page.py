@@ -4,7 +4,13 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QDialog
 
-from tenno_ledger.db import get_progress
+from tenno_ledger.db import (
+    get_catalog_overview,
+    get_progress,
+    overview_policy,
+    upsert_progress,
+)
+from tenno_ledger.models import UserItemProgress
 from tenno_ledger.ui import catalog as catalog_module
 from tenno_ledger.ui.catalog import (
     COL_MASTERED,
@@ -120,6 +126,28 @@ def test_owned_filter(qtbot, conn) -> None:
     assert visible(page) == [ITEM_ALPHA, ITEM_GAMMA]
     owned_combo.setCurrentIndex(owned_combo.findText("Not owned"))
     assert visible(page) == [ITEM_BRAVO, ITEM_DELTA, ITEM_EPSILON]
+
+
+def test_ignored_items_are_hidden_and_filterable(qtbot, conn) -> None:
+    page = make_page(qtbot, conn)
+    assert visible(page) == list(ALL_ITEMS)
+
+    epsilon = get_catalog_overview(conn, ITEM_EPSILON)
+    upsert_progress(
+        conn,
+        UserItemProgress(item_id=ITEM_EPSILON, ignored=True),
+        policy=overview_policy(epsilon),
+    )
+    page.refresh()
+    # "hide from normal tracking" is the default view.
+    assert visible(page) == [ITEM_ALPHA, ITEM_BRAVO, ITEM_DELTA, ITEM_GAMMA]
+
+    ignored_combo = page._ignored
+    ignored_combo.setCurrentIndex(ignored_combo.findText("Ignored"))
+    assert visible(page) == [ITEM_EPSILON]
+
+    ignored_combo.setCurrentIndex(ignored_combo.findText("All"))
+    assert visible(page) == list(ALL_ITEMS)
 
 
 def test_toggle_owned_updates_existing_row(qtbot, conn) -> None:

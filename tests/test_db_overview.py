@@ -110,21 +110,31 @@ def test_mastery_totals_with_sample_catalog(conn) -> None:
     assert totals.unresolved_items == 0
 
 
-def test_mastery_totals_count_ignored_and_unresolved(conn) -> None:
+def test_mastery_totals_exclude_ignored_and_unresolved(conn) -> None:
     install_sample_catalog(conn)
     seed_progress(conn)
     epsilon = get_catalog_overview(conn, ITEM_EPSILON)
     upsert_progress(
         conn,
-        UserItemProgress(item_id=ITEM_EPSILON, owned=True, ignored=True),
+        UserItemProgress(
+            item_id=ITEM_EPSILON,
+            highest_credited_rank=10,
+            gilded=True,
+            owned=True,
+            ignored=True,
+        ),
         policy=overview_policy(epsilon),
     )
     add_unresolved(conn)
     totals = mastery_totals(conn)
-    assert totals.owned_items == 3
+    # Ignored rows are reported but leave every aggregate.
     assert totals.ignored_items == 1
     assert totals.unresolved_items == 1
-    assert totals.earned_mastery == 9000  # unresolved never contributes
+    assert totals.owned_items == 2  # Alpha and Gamma only
+    assert totals.tracked_items == 3  # Epsilon is ignored, Delta is uncounted
+    assert totals.tracked_mastery == 13000
+    assert totals.earned_mastery == 9000  # ignored and unresolved never contribute
+    assert totals.mastered_items == 2
 
 
 def test_tombstoned_catalog_item_with_progress_still_listed(conn) -> None:
@@ -156,4 +166,33 @@ def test_tombstoned_catalog_item_with_progress_still_listed(conn) -> None:
     assert epsilon.earned_mastery == 3000
     assert epsilon.mastered is True
     totals = mastery_totals(conn)
-    assert totals.earned_mastery == 9000  # inactive items are not tracked
+    # Mastery earned on a tombstoned item stays in the headline total and
+    # is disclosed separately; only the active catalog defines the rest.
+    assert totals.earned_mastery == 12000
+    assert totals.earned_inactive_mastery == 3000
+    assert totals.inactive_tracked_items == 1
+    assert totals.tracked_mastery == 13000
+    assert totals.remaining_mastery == 4000
+    assert totals.mastered_items == 3  # Alpha, Gamma and tombstoned Epsilon
+
+
+def test_mastery_totals_ignore_inactive_item_without_progress(conn) -> None:
+    install_sample_catalog(conn)
+    seed_progress(conn)
+    source = SourceMetadata(
+        name="de-public-export",
+        url="https://example.invalid/manifest",
+        revision="r1",
+        retrieved_at="2026-08-26T00:00:00Z",
+        sha256="abc",
+    )
+    reduced = build_snapshot(
+        sample_items()[:3], [source], generated_at="2026-08-26T12:00:00Z"
+    )
+    install_bundled_catalog(conn, snapshot_text=serialize(reduced))
+    totals = mastery_totals(conn)
+    # Epsilon has no progress row, so its tombstone changes nothing.
+    assert totals.earned_mastery == 9000
+    assert totals.earned_inactive_mastery == 0
+    assert totals.inactive_tracked_items == 0
+    assert totals.mastered_items == 2

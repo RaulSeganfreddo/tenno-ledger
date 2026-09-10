@@ -27,6 +27,7 @@ from tenno_ledger.models import UserItemProgress
 from tenno_ledger.ui.item_details import ItemDetailsDialog
 
 RAW_ROLE = Qt.ItemDataRole.UserRole
+IGNORED_ROLE = Qt.ItemDataRole.UserRole + 1
 
 COL_NAME = 0
 COL_CATEGORY = 1
@@ -93,6 +94,8 @@ class CatalogTableModel(QAbstractTableModel):
         column = index.column()
         if role == RAW_ROLE:
             return self._raw(row, column)
+        if role == IGNORED_ROLE:
+            return row.ignored
         if column == COL_OWNED and role == Qt.ItemDataRole.CheckStateRole:
             return Qt.CheckState.Checked if row.owned else Qt.CheckState.Unchecked
         if role == Qt.ItemDataRole.ToolTipRole:
@@ -197,6 +200,7 @@ class CatalogFilterProxy(QSortFilterProxyModel):
         self._category: str | None = None
         self._mastered: bool | None = None
         self._owned: bool | None = None
+        self._ignored: bool | None = None
 
     def set_search(self, text: str) -> None:
         self._search = text.casefold()
@@ -212,6 +216,10 @@ class CatalogFilterProxy(QSortFilterProxyModel):
 
     def set_owned(self, owned: bool | None) -> None:
         self._owned = owned
+        self._invalidate()
+
+    def set_ignored(self, ignored: bool | None) -> None:
+        self._ignored = ignored
         self._invalidate()
 
     def _invalidate(self) -> None:
@@ -239,6 +247,12 @@ class CatalogFilterProxy(QSortFilterProxyModel):
             owned = model.index(source_row, COL_OWNED, source_parent).data(RAW_ROLE)
             if owned != self._owned:
                 return False
+        if self._ignored is not None:
+            ignored = model.index(source_row, COL_NAME, source_parent).data(
+                IGNORED_ROLE
+            )
+            if ignored != self._ignored:
+                return False
         return True
 
 
@@ -258,6 +272,7 @@ class CatalogPage(QWidget):
         self._category = QComboBox()
         self._mastered = QComboBox()
         self._owned = QComboBox()
+        self._ignored = QComboBox()
         for combo, values, labels in (
             (self._category, None, None),
             (self._mastered, (True, False), ("Mastered", "Not mastered")),
@@ -267,6 +282,11 @@ class CatalogPage(QWidget):
             if values:
                 for value, label in zip(values, labels):
                     combo.addItem(label, value)
+        # Ignored items are hidden from the normal view; the filter makes
+        # the "hide from normal tracking" promise real and reversible.
+        self._ignored.addItem("Not ignored", False)
+        self._ignored.addItem("Ignored", True)
+        self._ignored.addItem("All", None)
 
         self._view = QTableView()
         self._view.setModel(self._proxy)
@@ -294,6 +314,8 @@ class CatalogPage(QWidget):
         layout.addWidget(self._mastered)
         layout.addWidget(QLabel("Owned"))
         layout.addWidget(self._owned)
+        layout.addWidget(QLabel("Ignored"))
+        layout.addWidget(self._ignored)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 8, 8, 8)
@@ -304,8 +326,10 @@ class CatalogPage(QWidget):
         self._category.currentIndexChanged.connect(self._category_changed)
         self._mastered.currentIndexChanged.connect(self._mastered_changed)
         self._owned.currentIndexChanged.connect(self._owned_changed)
+        self._ignored.currentIndexChanged.connect(self._ignored_changed)
         self._model.modelReset.connect(self._reload_categories)
         self._reload_categories()
+        self._ignored_changed()
 
     def refresh(self) -> None:
         self._model.refresh()
@@ -342,6 +366,9 @@ class CatalogPage(QWidget):
 
     def _owned_changed(self) -> None:
         self._proxy.set_owned(self._owned.currentData())
+
+    def _ignored_changed(self) -> None:
+        self._proxy.set_ignored(self._ignored.currentData())
 
     def _open_item(self, proxy_index) -> None:
         source_row = self._proxy.mapToSource(proxy_index).row()
