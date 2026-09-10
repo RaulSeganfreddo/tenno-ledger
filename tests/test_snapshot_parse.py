@@ -14,6 +14,7 @@ from tenno_ledger.models import (
 )
 from tenno_ledger.snapshot import (
     SCHEMA_VERSION,
+    ReductionReview,
     Snapshot,
     SnapshotParseError,
     SnapshotRule,
@@ -97,14 +98,30 @@ def test_fixture_pipeline_snapshot_deserializes() -> None:
 
 
 def test_bundled_resource_parses_and_validates() -> None:
+    """The shipped catalog must be the full one, not the demo fixtures."""
     import importlib.resources
 
     resource = importlib.resources.files("tenno_ledger").joinpath(
         "resources/catalog-v1.json"
     )
     snapshot = deserialize_snapshot(resource.read_text(encoding="utf-8"))
-    assert len(snapshot.items) == 12
     assert validate_snapshot(snapshot) == ()
+    # Guards against regenerating the shipped catalog from the small
+    # checked-in fixtures: the real catalog covers the whole game.
+    assert len(snapshot.items) >= 500
+    categories = {item.category for item in snapshot.items}
+    assert {
+        "warframe",
+        "weapon",
+        "companion",
+        "companion_weapon",
+        "archwing",
+        "archwing_weapon",
+        "necramech",
+        "modular",
+    } <= categories
+    subcategories = {item.subcategory for item in snapshot.items}
+    assert {"zaw", "kitgun", "amp", "k_drive"} <= subcategories
 
 
 def test_invalid_json_rejected() -> None:
@@ -184,3 +201,51 @@ def test_wrong_schema_version_parses_but_fails_validation() -> None:
     assert snapshot.schema_version == 2
     rules = {v.rule for v in validate_snapshot(snapshot)}
     assert SnapshotRule.SCHEMA_VERSION in rules
+
+
+def test_reduction_review_round_trip() -> None:
+    snapshot = build_snapshot(
+        [sample_item()],
+        [sample_source()],
+        generated_at="2026-08-26T12:00:00Z",
+        reduction_review=ReductionReview(reason="Reviewed removal", removed_items=42),
+    )
+    parsed = deserialize_snapshot(serialize(snapshot))
+    assert parsed == snapshot
+    assert parsed.reduction_review == ReductionReview(
+        reason="Reviewed removal", removed_items=42
+    )
+    assert validate_snapshot(parsed) == ()
+
+
+def test_absent_reduction_review_stays_none() -> None:
+    assert deserialize_snapshot(sample_text()).reduction_review is None
+    assert "reduction_review" not in json.loads(sample_text())
+
+
+@pytest.mark.parametrize(
+    ("review", "message"),
+    [
+        ("not-an-object", "reduction_review"),
+        ({"removed_items": 1}, "reason"),
+        ({"reason": "   ", "removed_items": 1}, "reason"),
+        ({"reason": "Reviewed"}, "removed_items"),
+        ({"reason": "Reviewed", "removed_items": -1}, "removed_items"),
+    ],
+)
+def test_malformed_reduction_review_rejected(review, message: str) -> None:
+    payload = _payload()
+    payload["reduction_review"] = review
+    with pytest.raises(SnapshotParseError, match=message):
+        deserialize_snapshot(_text(payload))
+
+
+def test_empty_reason_in_constructed_snapshot_fails_validation() -> None:
+    snapshot = build_snapshot(
+        [sample_item()],
+        [sample_source()],
+        generated_at="2026-08-26T12:00:00Z",
+        reduction_review=ReductionReview(reason="  ", removed_items=1),
+    )
+    rules = {v.rule for v in validate_snapshot(snapshot)}
+    assert SnapshotRule.REDUCTION_REVIEW in rules

@@ -11,13 +11,20 @@ from tenno_ledger.models import (
 )
 from tenno_ledger.services import catalog as catalog_module
 from tenno_ledger.services.catalog import (
+    BundledSnapshotMissing,
     CatalogConflictError,
+    CatalogReductionError,
     InvalidSnapshotError,
     InstallResult,
     diff_snapshot,
     install_bundled_catalog,
 )
-from tenno_ledger.snapshot import SourceMetadata, build_snapshot, serialize
+from tenno_ledger.snapshot import (
+    ReductionReview,
+    SourceMetadata,
+    build_snapshot,
+    serialize,
+)
 
 ITEM_X = "de:/Lotus/Items/X"
 ITEM_Y = "de:/Lotus/Items/Y"
@@ -339,3 +346,105 @@ def test_catalog_outcomes_never_touch_progress(conn, monkeypatch, scenario: str)
         with pytest.raises(RuntimeError):
             install(conn, [make_item(ITEM_X)])
     assert progress_snapshot(conn) == baseline
+
+
+def _source_metadata() -> SourceMetadata:
+    return SourceMetadata(
+        name="de-public-export",
+        url="https://example.invalid/manifest",
+        revision="r1",
+        retrieved_at="2026-08-26T00:00:00Z",
+        sha256="abc",
+    )
+
+
+def bulk_items(count: int, *, offset: int = 0) -> list[CatalogItem]:
+    return [
+        make_item(f"de:/Lotus/Bulk/{offset + index:04d}", name=f"Bulk {index:04d}")
+        for index in range(count)
+    ]
+
+
+def test_large_reduction_requires_reviewed_acknowledgement(conn) -> None:
+    seed_progress(conn)
+    baseline = progress_snapshot(conn)
+    install(conn, bulk_items(30))
+    with pytest.raises(CatalogReductionError, match="reviewed acknowledgement"):
+        install(conn, bulk_items(10))
+    # The refused candidate changed nothing: catalog and progress intact.
+    assert (
+        conn.execute(
+            "SELECT COUNT(*) AS n FROM catalog_items WHERE is_active = 1"
+        ).fetchone()["n"]
+        == 30
+    )
+    assert (
+        conn.execute("SELECT COUNT(*) AS n FROM catalog_snapshots").fetchone()["n"]
+        == 1
+    )
+    assert progress_snapshot(conn) == baseline
+
+
+def test_matching_reviewed_acknowledgement_allows_reduction(conn) -> None:
+    install(conn, bulk_items(30))
+    reviewed = build_snapshot(
+        bulk_items(10),
+        [_source_metadata()],
+        generated_at="2026-08-26T12:00:00Z",
+        reduction_review=ReductionReview(
+            reason="Reviewed source removal", removed_items=20
+        ),
+    )
+    result = install_bundled_catalog(conn, snapshot_text=serialize(reviewed))
+    assert result.skipped is False
+    assert len(result.diff.inactive) == 20
+    assert (
+        conn.execute(
+            "SELECT COUNT(*) AS n FROM catalog_items WHERE is_active = 1"
+        ).fetchone()["n"]
+        == 10
+    )
+    # Missing records are tombstoned, never deleted.
+    assert (
+        conn.execute("SELECT COUNT(*) AS n FROM catalog_items").fetchone()["n"]
+        == 30
+    )
+
+
+def test_stale_reviewed_acknowledgement_is_rejected(conn) -> None:
+    install(conn, bulk_items(30))
+    reviewed = build_snapshot(
+        bulk_items(10),
+        [_source_metadata()],
+        generated_at="2026-08-26T12:00:00Z",
+        reduction_review=ReductionReview(
+            reason="Reviewed an older plan", removed_items=5
+        ),
+    )
+    with pytest.raises(CatalogReductionError, match="stale"):
+        install_bundled_catalog(conn, snapshot_text=serialize(reviewed))
+
+
+def test_small_reduction_needs_no_acknowledgement(conn) -> None:
+    install(conn, bulk_items(30))
+    result = install(conn, bulk_items(29))
+    assert len(result.diff.inactive) == 1
+
+
+def test_reduction_below_fraction_limit_needs_no_acknowledgement(conn) -> None:
+    install(conn, bulk_items(300))
+    install(conn, bulk_items(280))
+    assert (
+        conn.execute(
+            "SELECT COUNT(*) AS n FROM catalog_items WHERE is_active = 1"
+        ).fetchone()["n"]
+        == 280
+    )
+
+
+def test_missing_bundled_snapshot_is_a_catalog_error(conn, monkeypatch) -> None:
+    monkeypatch.setattr(
+        catalog_module, "BUNDLED_SNAPSHOT_PATH", "resources/does-not-exist.json"
+    )
+    with pytest.raises(BundledSnapshotMissing, match="missing or unreadable"):
+        install_bundled_catalog(conn)

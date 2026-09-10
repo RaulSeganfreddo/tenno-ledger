@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from tenno_ledger.db import transaction
 from tenno_ledger.models import CatalogItem
 from tenno_ledger.snapshot import (
+    ReductionReview,
     Snapshot,
     deserialize_snapshot,
     provenance_to_json,
@@ -15,6 +16,15 @@ from tenno_ledger.snapshot import (
 from tenno_ledger.timeutil import utc_now
 
 BUNDLED_SNAPSHOT_PATH = "resources/catalog-v1.json"
+
+# A candidate may only deactivate this many installed items without an
+# explicit reviewed acknowledgement, expressed as a floor and a share of
+# the installed active catalog. Both must be exceeded to block, so the
+# small development catalog and normal refreshes are unaffected while a
+# truncated or badly parsed full catalog cannot silently tombstone the
+# installed one.
+REDUCTION_MIN_ITEMS = 20
+REDUCTION_MAX_FRACTION = 0.10
 
 
 class CatalogError(Exception):
@@ -27,6 +37,14 @@ class InvalidSnapshotError(CatalogError):
 
 class CatalogConflictError(CatalogError):
     """The candidate would rekey an identity owned by another item."""
+
+
+class CatalogReductionError(CatalogError):
+    """The candidate would deactivate an unexplained share of the catalog."""
+
+
+class BundledSnapshotMissing(CatalogError):
+    """The bundled snapshot resource is absent or unreadable."""
 
 
 @dataclass(frozen=True)
@@ -54,11 +72,23 @@ class InstallResult:
 
 
 def load_bundled_snapshot_text() -> str:
-    """Read the bundled snapshot resource as UTF-8 text."""
+    """Read the bundled snapshot resource as UTF-8 text.
+
+    A missing or unreadable resource is a catalog failure, not a crash:
+    the generated snapshot is not stored in version control, so a fresh
+    checkout can legitimately reach startup without it and must get the
+    recoverable error path instead of a traceback.
+    """
     resource = importlib.resources.files("tenno_ledger").joinpath(
         BUNDLED_SNAPSHOT_PATH
     )
-    return resource.read_text(encoding="utf-8")
+    try:
+        return resource.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise BundledSnapshotMissing(
+            f"the bundled catalog snapshot {BUNDLED_SNAPSHOT_PATH} is missing "
+            f"or unreadable ({exc}); build it with tools/build_catalog.py"
+        ) from exc
 
 
 def install_bundled_catalog(
@@ -74,6 +104,11 @@ def install_bundled_catalog(
     catalog, then apply item, alias, and snapshot changes in one
     transaction. Personal-progress rows are never written here; any
     failure leaves the previously installed catalog intact.
+
+    A candidate that would deactivate a large share of the installed
+    catalog is refused unless it carries a matching reviewed
+    acknowledgement; installation never acknowledges a reduction on its
+    own.
     """
     text = load_bundled_snapshot_text() if snapshot_text is None else snapshot_text
     sha256 = hashlib.sha256(text.encode("utf-8")).hexdigest()
@@ -95,10 +130,46 @@ def install_bundled_catalog(
             "candidate would rekey existing identities: "
             + "; ".join(diff.conflicted)
         )
+    _check_reduction(connection, diff, snapshot.reduction_review)
     with transaction(connection):
         _write_catalog_rows(connection, snapshot, sha256, diff)
         _record_snapshot(connection, snapshot, sha256)
     return InstallResult(sha256=sha256, skipped=False, diff=diff)
+
+
+def _check_reduction(
+    connection,
+    diff: CatalogDiff,
+    reviewed_reduction: ReductionReview | None,
+) -> None:
+    """Refuse an unexplained large reduction of the installed catalog."""
+    installed_active = connection.execute(
+        "SELECT COUNT(*) AS n FROM catalog_items WHERE is_active = 1"
+    ).fetchone()["n"]
+    removed = len(diff.inactive)
+    if removed < REDUCTION_MIN_ITEMS:
+        return
+    if removed <= installed_active * REDUCTION_MAX_FRACTION:
+        return
+    limit = installed_active * REDUCTION_MAX_FRACTION
+    if reviewed_reduction is None:
+        raise CatalogReductionError(
+            f"the catalog candidate would deactivate {removed} of "
+            f"{installed_active} installed items, above the reviewed limit "
+            f"of {REDUCTION_MIN_ITEMS} items and "
+            f"{REDUCTION_MAX_FRACTION:.1%} ({limit:.0f} items). "
+            "An explicit reviewed acknowledgement is required before this "
+            "candidate can be applied. The installed catalog and personal "
+            "progress were not changed."
+        )
+    if reviewed_reduction.removed_items != removed:
+        raise CatalogReductionError(
+            f"the reviewed acknowledgement expects "
+            f"{reviewed_reduction.removed_items} removed items but the "
+            f"candidate removes {removed}; the review is stale or does not "
+            "describe this candidate. The installed catalog and personal "
+            "progress were not changed."
+        )
 
 
 def diff_snapshot(connection, snapshot: Snapshot) -> CatalogDiff:

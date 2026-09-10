@@ -41,12 +41,28 @@ class SnapshotRule(StrEnum):
     INVALID_VALUE = "invalid_value"
     PROVENANCE = "provenance"
     COUNTED_NONE = "counted_none"
+    REDUCTION_REVIEW = "reduction_review"
 
 
 @dataclass(frozen=True)
 class SnapshotViolation:
     rule: SnapshotRule
     message: str
+
+
+@dataclass(frozen=True)
+class ReductionReview:
+    """Explicit reviewed acknowledgement of a large catalog reduction.
+
+    The install service refuses a candidate that would deactivate an
+    unexplained share of the installed catalog. A reviewer who confirmed
+    the reduction provides this acknowledgement with the exact number of
+    items the candidate is expected to remove, so a stale review can
+    never blanket-approve a different loss.
+    """
+
+    reason: str
+    removed_items: int
 
 
 @dataclass(frozen=True)
@@ -64,12 +80,14 @@ class Snapshot:
     generated_at: str
     sources: tuple[SourceMetadata, ...]
     items: tuple[CatalogItem, ...]
+    reduction_review: ReductionReview | None = None
 
 
 def build_snapshot(
     items: Iterable[CatalogItem],
     sources: Iterable[SourceMetadata],
     generated_at: str | None = None,
+    reduction_review: ReductionReview | None = None,
 ) -> Snapshot:
     """Sort items by id and wrap them in a Snapshot."""
     if generated_at is None:
@@ -79,6 +97,7 @@ def build_snapshot(
         generated_at=generated_at,
         sources=tuple(sources),
         items=tuple(sorted(items, key=lambda item: item.id)),
+        reduction_review=reduction_review,
     )
 
 
@@ -130,6 +149,11 @@ def serialize(snapshot: Snapshot) -> str:
         "sources": [_source_to_dict(source) for source in snapshot.sources],
         "items": [item_to_dict(item) for item in snapshot.items],
     }
+    if snapshot.reduction_review is not None:
+        payload["reduction_review"] = {
+            "reason": snapshot.reduction_review.reason,
+            "removed_items": snapshot.reduction_review.removed_items,
+        }
     return json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
 
 
@@ -165,6 +189,15 @@ def validate_snapshot(snapshot: Snapshot) -> tuple[SnapshotViolation, ...]:
                     f"source {source.name!r} retrieved_at is not a UTC timestamp",
                 )
             )
+    review = snapshot.reduction_review
+    if review is not None and (not review.reason.strip() or review.removed_items < 0):
+        violations.append(
+            SnapshotViolation(
+                SnapshotRule.REDUCTION_REVIEW,
+                "reduction review needs a non-empty reason and a "
+                "non-negative removed_items count",
+            )
+        )
     ids = [item.id for item in snapshot.items]
     if len(set(ids)) != len(ids):
         duplicates = sorted(
@@ -297,6 +330,7 @@ def deserialize_snapshot(text: str) -> Snapshot:
             )
         sources = _parse_sources(payload, "snapshot")
         items = _parse_items(payload, "snapshot")
+        reduction_review = _parse_reduction_review(payload, "snapshot")
     except JsonShapeError as exc:
         raise SnapshotParseError(str(exc)) from exc
     return Snapshot(
@@ -304,6 +338,23 @@ def deserialize_snapshot(text: str) -> Snapshot:
         generated_at=generated_at,
         sources=sources,
         items=items,
+        reduction_review=reduction_review,
+    )
+
+
+def _parse_reduction_review(payload: dict, ctx: str) -> ReductionReview | None:
+    raw = payload.get("reduction_review")
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise JsonShapeError(f"{ctx}.reduction_review must be an object")
+    review_ctx = f"{ctx}.reduction_review"
+    reason = require_str(raw, "reason", review_ctx).strip()
+    if not reason:
+        raise JsonShapeError(f"{review_ctx}.reason must not be empty")
+    return ReductionReview(
+        reason=reason,
+        removed_items=require_int(raw, "removed_items", review_ctx, minimum=0),
     )
 
 
