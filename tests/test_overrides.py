@@ -18,8 +18,6 @@ OVERRIDES_PATH = PROJECT_ROOT / "tenno_ledger" / "resources" / "catalog-override
 
 def test_load_overrides_real_file() -> None:
     overrides = load_overrides(OVERRIDES_PATH)
-    assert len(overrides.aliases) == 3
-    assert len(overrides.mastery_requirement_overrides) == 3
     wyrm = next(a for a in overrides.aliases if "PrimeWyrm" in a.de_external_id)
     assert wyrm.wiki_link == "Wyrm/Prime"
     assert wyrm.reason
@@ -30,6 +28,33 @@ def test_load_overrides_real_file() -> None:
     )
     assert furis.mastery_requirement == 2
     assert furis.reason
+    # Every reviewed entry carries a reason, and the disposition tables
+    # that the catalog depends on are present.
+    for alias in overrides.aliases:
+        assert alias.reason
+    for override in overrides.mastery_requirement_overrides:
+        assert override.reason
+    assert overrides.component_families, "modular families are required"
+    assert overrides.excluded_de_records, "reviewed exclusions are required"
+    assert overrides.excluded_wiki_classes, "wiki-class exclusions are required"
+    assert overrides.gilded_companion_types, "companion gilding rules are required"
+    for entry in overrides.component_families:
+        assert entry.reason if hasattr(entry, "reason") else entry.component_reason
+        assert entry.evidence, f"{entry.name} needs evidence"
+    for entry in overrides.excluded_wiki_classes:
+        assert entry.reason and entry.evidence
+
+
+def test_component_family_rules_are_ordered_and_specific() -> None:
+    overrides = load_overrides(OVERRIDES_PATH)
+    families = {family.name for family in overrides.component_families}
+    assert {"zaw", "kitgun", "amp", "k_drive", "moa", "hound"} <= families
+    kdrive = next(f for f in overrides.component_families if f.name == "k_drive")
+    assert kdrive.points_per_rank == 200
+    assert kdrive.credit_gate == "none"
+    moa = next(f for f in overrides.component_families if f.name == "moa")
+    assert moa.credit_gate == "gilded"
+    assert moa.max_rank == 30
 
 
 def test_load_overrides_rejects_unknown_schema(tmp_path: Path) -> None:

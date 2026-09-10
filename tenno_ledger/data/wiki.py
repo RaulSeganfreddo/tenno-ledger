@@ -16,6 +16,7 @@ class WikiRecord:
     type: str | None
     mastery: int | None
     max_rank: int | None
+    ignore_in_mastery_count: bool | None = None
 
 
 _KEY_OPEN = re.compile(
@@ -43,6 +44,9 @@ def parse_extract(raw: dict) -> WikiRecord:
         type=_as_optional_str(fields.get("Type")),
         mastery=_as_optional_int(fields.get("Mastery")),
         max_rank=_as_optional_int(fields.get("MaxRank")),
+        ignore_in_mastery_count=_as_optional_bool(
+            fields.get("_IgnoreInMasteryCount")
+        ),
     )
 
 
@@ -87,6 +91,9 @@ def parse_module(lua: str) -> list[WikiRecord]:
                 type=_as_optional_str(cleaned.get("Type")),
                 mastery=_as_optional_int(cleaned.get("Mastery")),
                 max_rank=_as_optional_int(cleaned.get("MaxRank")),
+                ignore_in_mastery_count=_as_optional_bool(
+                    cleaned.get("_IgnoreInMasteryCount")
+                ),
             )
         )
     return records
@@ -114,3 +121,15 @@ def _as_optional_int(value: object) -> int | None:
     if value is None:
         return None
     return int(value)
+
+
+def _as_optional_bool(value: object) -> bool | None:
+    """Return a Lua boolean, or None when the field is absent."""
+    if value is None:
+        return None
+    text = str(value).strip().strip('"').casefold()
+    if text == "true":
+        return True
+    if text == "false":
+        return False
+    return None

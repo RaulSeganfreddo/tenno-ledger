@@ -1,29 +1,53 @@
 # Tenno Ledger
 
-Tenno Ledger is a personal, local-first desktop application (in
-development) for tracking Mastery-bearing equipment in Warframe. It is
-designed for personal use on Arch Linux, keeps player progress on the
-local machine, and does not require a Warframe account integration or an
-online backend.
+Tenno Ledger is a personal, local-first desktop application for tracking
+Mastery-bearing equipment in Warframe. It is designed for personal use on
+Arch Linux, keeps player progress on the local machine, and does not
+require a Warframe account integration or an online backend.
 
-The project is in the v0.1 development stage. A minimal offline desktop
-UI runs on the bundled representative catalog with local SQLite
-persistence, JSON export/restore, and safe catalog installation. The
-full catalog build, broader v0.1 acceptance work, and later releases
-remain.
+Version 0.1 ships a complete offline tracker: the bundled catalog covers
+848 equipment records built from the Digital Extremes Public Export and the
+Warframe Wiki, personal progress lives in a local SQLite database with
+migrations, backups, and JSON export/restore, and the Qt interface offers
+Dashboard, Catalog, Item Details, and Settings pages. No runtime network
+access exists in 0.1.
+
+The catalog build is fail-closed: every source record must either become a
+catalog item or carry a reviewed disposition with evidence. Known v0.1
+coverage gaps (Plexus, Grimoire, Mandonel) are declared in the data contract
+rather than guessed.
 
 ## Product direction
 
-The first release will:
+Version 0.1:
 
-- start offline from a bundled, normalized catalog snapshot;
-- track all Mastery-bearing equipment, including rank-40 and modular equipment;
-- store the highest rank that has actually awarded Mastery;
-- show Mastery earned and remaining within the tracked equipment catalog;
-- preserve personal progress across catalog and schema changes;
-- export and restore personal progress as JSON.
+- starts offline from a bundled, normalized catalog snapshot;
+- tracks all Mastery-bearing equipment, including rank-40 and modular equipment;
+- stores the highest rank that actually awarded Mastery;
+- shows Mastery earned and remaining within the tracked equipment catalog;
+- preserves personal progress across catalog and schema changes;
+- exports and restores personal progress as JSON.
 
-The first release will not claim to know total account Mastery, distance to the next Mastery Rank, or whether an item is currently obtainable. Those features require non-item Mastery sources and belong to later releases.
+It does not claim to know total account Mastery, distance to the next
+Mastery Rank, or whether an item is currently obtainable. Those features
+require non-item Mastery sources and belong to later releases.
+
+## Catalog development workflow
+
+The catalog is produced by developer tooling that is never part of the
+application runtime:
+
+```bash
+python tools/fetch_sources.py                     # retrieve into build/sources
+python tools/catalog_report.py --json build/catalog-report.json
+python tools/build_catalog.py --sources build/sources
+```
+
+`fetch_sources.py` is the only component that contacts live services;
+`catalog_report.py` reports every record that would be discarded;
+`build_catalog.py` validates the complete candidate before replacing the
+bundled snapshot. `--fixtures` builds the small demo catalog used by the
+offline tests. Normal `pytest` runs never contact the network.
 
 ## Planned stack
 

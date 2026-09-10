@@ -14,7 +14,7 @@ from PySide6.QtCore import QCoreApplication, QStandardPaths
 
 APP_DISPLAY_NAME = "Tenno Ledger"
 APP_NAME = "tenno-ledger"
-APP_VERSION = "0.0.0"
+APP_VERSION = "0.1.0"
 
 _LOGGING_CONFIGURED = False
 

@@ -26,4 +26,6 @@ def test_package_entry_point_prints_version() -> None:
         text=True,
         check=True,
     )
-    assert result.stdout.strip() == "Tenno Ledger 0.0.0"
+    from tenno_ledger import config
+
+    assert result.stdout.strip() == f"Tenno Ledger {config.APP_VERSION}"

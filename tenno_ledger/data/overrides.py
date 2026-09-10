@@ -18,9 +18,133 @@ class MasteryRequirementOverride:
 
 
 @dataclass(frozen=True)
+class CreditGateOverride:
+    """A reviewed gilding exception for one item."""
+
+    de_external_id: str
+    credit_gate: str
+    reason: str
+    evidence: str = ""
+
+
+@dataclass(frozen=True)
+class ComponentFamily:
+    """A modular family: one component earns Mastery, the rest do not.
+
+    The rule is matched by a marker in the DE unique name. Records that
+    contain ``mastery_component_marker`` produce catalog items with the
+    family policy; every other record of the family is an excluded
+    component.
+    """
+
+    name: str
+    de_path_marker: str
+    mastery_component_marker: str
+    category: str
+    points_per_rank: int
+    max_rank: int
+    credit_gate: str
+    component_reason: str
+    evidence: str = ""
+    subcategory: str | None = None
+
+
+@dataclass(frozen=True)
+class PathExclusion:
+    """A reviewed reason to keep DE records under a path marker out."""
+
+    marker: str
+    reason: str
+    evidence: str = ""
+
+
+@dataclass(frozen=True)
+class RecordExclusion:
+    """A reviewed reason to keep one DE record out."""
+
+    de_external_id: str
+    reason: str
+    evidence: str = ""
+
+
+@dataclass(frozen=True)
+class WikiClassExclusion:
+    """A reviewed reason to keep every Wiki entry of a class out."""
+
+    wiki_class: str
+    reason: str
+    evidence: str = ""
+
+
+@dataclass(frozen=True)
+class UncountedRecord:
+    """A reviewed reason an item stays visible but earns no Mastery."""
+
+    de_external_id: str
+    reason: str
+    evidence: str = ""
+
+
+@dataclass(frozen=True)
+class UncountedWikiClass:
+    """A reviewed reason every Wiki entry of a class earns no Mastery."""
+
+    wiki_class: str
+    reason: str
+    evidence: str = ""
+
+
+@dataclass(frozen=True)
+class CountedOverride:
+    """A reviewed exception that keeps an item Mastery-counted.
+
+    Used when the Wiki ignore flag or a Wiki identity error would
+    otherwise drop equipment that does award Mastery.
+    """
+
+    de_external_id: str
+    reason: str
+    evidence: str = ""
+
+
+@dataclass(frozen=True)
+class WikiEntryExclusion:
+    """A reviewed reason to keep one Wiki entry out."""
+
+    wiki_internal_name: str
+    reason: str
+    evidence: str = ""
+
+
+@dataclass(frozen=True)
+class CompanionGildingType:
+    """A companion type that must be gilded before it earns Mastery."""
+
+    wiki_type: str
+    reason: str
+    evidence: str = ""
+
+
+@dataclass(frozen=True)
 class Overrides:
-    aliases: tuple[Alias, ...]
-    mastery_requirement_overrides: tuple[MasteryRequirementOverride, ...]
+    aliases: tuple[Alias, ...] = ()
+    mastery_requirement_overrides: tuple[MasteryRequirementOverride, ...] = ()
+    credit_gate_overrides: tuple[CreditGateOverride, ...] = ()
+    component_families: tuple[ComponentFamily, ...] = ()
+    excluded_de_paths: tuple[PathExclusion, ...] = ()
+    excluded_de_records: tuple[RecordExclusion, ...] = ()
+    uncounted_de_records: tuple[UncountedRecord, ...] = ()
+    uncounted_wiki_classes: tuple[UncountedWikiClass, ...] = ()
+    counted_overrides: tuple[CountedOverride, ...] = ()
+    excluded_wiki_classes: tuple[WikiClassExclusion, ...] = ()
+    excluded_wiki_entries: tuple[WikiEntryExclusion, ...] = ()
+    gilded_companion_types: tuple[CompanionGildingType, ...] = ()
+
+    def gilded_types(self) -> frozenset[str]:
+        return frozenset(entry.wiki_type.upper() for entry in self.gilded_companion_types)
+
+
+EMPTY_OVERRIDES = Overrides()
 
 
 def load_overrides(path: Path) -> Overrides:
@@ -47,7 +171,105 @@ def load_overrides(path: Path) -> Overrides:
         )
         for item in data.get("mastery_requirement_overrides", [])
     )
+    credit_gate_overrides = tuple(
+        CreditGateOverride(
+            de_external_id=item["de_external_id"],
+            credit_gate=item["credit_gate"],
+            reason=item["reason"],
+            evidence=item.get("evidence", ""),
+        )
+        for item in data.get("credit_gate_overrides", [])
+    )
+    component_families = tuple(
+        ComponentFamily(
+            name=item["name"],
+            de_path_marker=item["de_path_marker"],
+            mastery_component_marker=item["mastery_component_marker"],
+            category=item["category"],
+            subcategory=item.get("subcategory"),
+            points_per_rank=item["points_per_rank"],
+            max_rank=item["max_rank"],
+            credit_gate=item["credit_gate"],
+            component_reason=item["component_reason"],
+            evidence=item.get("evidence", ""),
+        )
+        for item in data.get("component_families", [])
+    )
+    excluded_de_paths = tuple(
+        PathExclusion(
+            marker=item["marker"],
+            reason=item["reason"],
+            evidence=item.get("evidence", ""),
+        )
+        for item in data.get("excluded_de_paths", [])
+    )
+    excluded_de_records = tuple(
+        RecordExclusion(
+            de_external_id=item["de_external_id"],
+            reason=item["reason"],
+            evidence=item.get("evidence", ""),
+        )
+        for item in data.get("excluded_de_records", [])
+    )
+    uncounted_de_records = tuple(
+        UncountedRecord(
+            de_external_id=item["de_external_id"],
+            reason=item["reason"],
+            evidence=item.get("evidence", ""),
+        )
+        for item in data.get("uncounted_de_records", [])
+    )
+    uncounted_wiki_classes = tuple(
+        UncountedWikiClass(
+            wiki_class=item["wiki_class"],
+            reason=item["reason"],
+            evidence=item.get("evidence", ""),
+        )
+        for item in data.get("uncounted_wiki_classes", [])
+    )
+    counted_overrides = tuple(
+        CountedOverride(
+            de_external_id=item["de_external_id"],
+            reason=item["reason"],
+            evidence=item.get("evidence", ""),
+        )
+        for item in data.get("counted_overrides", [])
+    )
+    excluded_wiki_classes = tuple(
+        WikiClassExclusion(
+            wiki_class=item["wiki_class"],
+            reason=item["reason"],
+            evidence=item.get("evidence", ""),
+        )
+        for item in data.get("excluded_wiki_classes", [])
+    )
+    excluded_wiki_entries = tuple(
+        WikiEntryExclusion(
+            wiki_internal_name=item["wiki_internal_name"],
+            reason=item["reason"],
+            evidence=item.get("evidence", ""),
+        )
+        for item in data.get("excluded_wiki_entries", [])
+    )
+    gilded_companion_types = tuple(
+        CompanionGildingType(
+            wiki_type=item["wiki_type"],
+            reason=item["reason"],
+            evidence=item.get("evidence", ""),
+        )
+        for item in data.get("gilded_companion_types", [])
+    )
     return Overrides(
         aliases=aliases,
         mastery_requirement_overrides=mastery_requirement_overrides,
+        credit_gate_overrides=credit_gate_overrides,
+        component_families=component_families,
+        excluded_de_paths=excluded_de_paths,
+        excluded_de_records=excluded_de_records,
+        uncounted_de_records=uncounted_de_records,
+        uncounted_wiki_classes=uncounted_wiki_classes,
+        counted_overrides=counted_overrides,
+        excluded_wiki_classes=excluded_wiki_classes,
+        excluded_wiki_entries=excluded_wiki_entries,
+        gilded_companion_types=gilded_companion_types,
     )

@@ -1,4 +1,4 @@
-from tenno_ledger.data.wiki import parse_module
+from tenno_ledger.data.wiki import parse_extract, parse_module
 
 SAMPLE_LUA = '''\
 \t["Dual Skana"] = {
@@ -138,3 +138,50 @@ def test_parse_module_keeps_duplicate_internal_names_with_distinct_keys() -> Non
     assert by_link["Wyrm/Prime"].internal_name == (
         "/Lotus/Types/Sentinels/SentinelPowersuits/WyrmPowerSuit"
     )
+
+
+MASTERY_FLAG_LUA = '''\
+\t["Corvas (Atmosphere)"] = {
+\t\tInternalName = "/Lotus/Weapons/Tenno/Archwing/Primary/LaunchGrenade/ArchCannon",
+\t\tLink = "Corvas",
+\t\tName = "Corvas (Atmosphere)",
+\t\tSlot = "Archgun (Atmosphere)",
+\t\tMaxRank = 30,
+\t\t_IgnoreInMasteryCount = true
+\t},
+\tCorvas = {
+\t\tInternalName = "/Lotus/Weapons/Tenno/Archwing/Primary/LaunchGrenade/ArchCannon",
+\t\tLink = "Corvas",
+\t\tName = "Corvas",
+\t\tSlot = "Archgun",
+\t\tMaxRank = 30
+\t},
+\tOddity = {
+\t\tInternalName = "/Lotus/Weapons/Tenno/Rifle/Oddity",
+\t\tName = "Oddity",
+\t\tMaxRank = 30,
+\t\t_IgnoreInMasteryCount = false
+\t}
+'''
+
+
+def test_parse_module_reads_the_mastery_ignore_flag() -> None:
+    by_name = {record.name: record for record in parse_module(MASTERY_FLAG_LUA)}
+    assert by_name["Corvas (Atmosphere)"].ignore_in_mastery_count is True
+    # An absent field stays unknown instead of defaulting to a guess.
+    assert by_name["Corvas"].ignore_in_mastery_count is None
+    assert by_name["Oddity"].ignore_in_mastery_count is False
+
+
+def test_parse_extract_reads_the_mastery_ignore_flag() -> None:
+    record = parse_extract(
+        {
+            "module_key": "Corvas (Atmosphere)",
+            "fields": {
+                "InternalName": "/Lotus/Weapons/Tenno/Archwing/Primary/LaunchGrenade/ArchCannon",
+                "Name": "Corvas (Atmosphere)",
+                "_IgnoreInMasteryCount": "true",
+            },
+        }
+    )
+    assert record.ignore_in_mastery_count is True

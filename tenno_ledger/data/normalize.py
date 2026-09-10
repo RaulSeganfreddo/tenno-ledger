@@ -1,7 +1,12 @@
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 
-from tenno_ledger.data.overrides import Alias
+from tenno_ledger.data.overrides import (
+    EMPTY_OVERRIDES,
+    Alias,
+    ComponentFamily,
+    Overrides,
+)
 from tenno_ledger.data.public_export import DeRecord
 from tenno_ledger.data.wiki import WikiRecord
 from tenno_ledger.models import (
@@ -68,17 +73,105 @@ def match_records(
 def dedupe_wiki_records(
     wiki_records: Iterable[WikiRecord],
 ) -> tuple[list[WikiRecord], int]:
-    """Drop wiki records sharing an internal name; return (kept, dropped)."""
-    seen: set[str] = set()
-    kept: list[WikiRecord] = []
+    """Drop wiki records sharing an internal name; return (kept, dropped).
+
+    The wiki repeats some internal names for a second mode of the same
+    weapon (the space and atmosphere entries of an Archgun, for example)
+    and marks one of them with ``_IgnoreInMasteryCount``. The entry that
+    is not ignored wins, so the mastery-bearing record survives; when
+    both carry the same flag the first one is kept.
+    """
+    best: dict[str, WikiRecord] = {}
+    order: list[str] = []
     dropped = 0
     for record in wiki_records:
-        if record.internal_name in seen:
-            dropped += 1
-        else:
-            seen.add(record.internal_name)
+        current = best.get(record.internal_name)
+        if current is None:
+            best[record.internal_name] = record
+            order.append(record.internal_name)
+            continue
+        dropped += 1
+        if current.ignore_in_mastery_count and not record.ignore_in_mastery_count:
+            best[record.internal_name] = record
+    return [best[name] for name in order], dropped
+
+
+@dataclass(frozen=True)
+class DeDedupeResult:
+    """Outcome of collapsing DE records that share a unique name."""
+
+    kept: tuple[DeRecord, ...]
+    identical_duplicates: tuple[DeRecord, ...]
+    conflicts: tuple[tuple[DeRecord, DeRecord], ...]
+
+
+def dedupe_de_records(de_records: Iterable[DeRecord]) -> DeDedupeResult:
+    """Collapse repeated DE unique names before matching.
+
+    The same record can appear in more than one Public Export manifest.
+    An exact repeat is dropped; two records that share a unique name but
+    disagree on catalog-relevant fields are a source conflict and fail
+    closed instead of silently keeping one of them.
+    """
+    kept: list[DeRecord] = []
+    identical: list[DeRecord] = []
+    conflicts: list[tuple[DeRecord, DeRecord]] = []
+    by_name: dict[str, DeRecord] = {}
+    for record in de_records:
+        first = by_name.get(record.unique_name)
+        if first is None:
+            by_name[record.unique_name] = record
             kept.append(record)
-    return kept, dropped
+        elif first == record:
+            identical.append(record)
+        else:
+            conflicts.append((first, record))
+    return DeDedupeResult(
+        kept=tuple(kept),
+        identical_duplicates=tuple(identical),
+        conflicts=tuple(conflicts),
+    )
+
+
+@dataclass(frozen=True)
+class NameOnlyCandidate:
+    """A DE and Wiki record that agree only by display name.
+
+    Diagnostics for human review: display names are data, not identity,
+    so name equality never creates a match or an alias on its own.
+    """
+
+    de_unique_name: str
+    de_name: str
+    wiki_internal_name: str
+    wiki_name: str
+
+
+def find_name_only_candidates(
+    de_records: Iterable[DeRecord],
+    wiki_records: Iterable[WikiRecord],
+) -> tuple[NameOnlyCandidate, ...]:
+    """Report possible matches that only display names support."""
+    by_name: dict[str, list[WikiRecord]] = {}
+    for wiki in wiki_records:
+        if wiki.name:
+            by_name.setdefault(wiki.name.casefold(), []).append(wiki)
+    candidates: list[NameOnlyCandidate] = []
+    for de in de_records:
+        for wiki in by_name.get(de.name.casefold(), ()):
+            if wiki.internal_name == de.unique_name:
+                continue
+            candidates.append(
+                NameOnlyCandidate(
+                    de_unique_name=de.unique_name,
+                    de_name=de.name,
+                    wiki_internal_name=wiki.internal_name,
+                    wiki_name=wiki.name or "",
+                )
+            )
+    return tuple(
+        sorted(candidates, key=lambda c: (c.de_unique_name, c.wiki_internal_name))
+    )
 
 
 def apply_aliases(
@@ -135,7 +228,7 @@ COMPANION_MAX_RANK = 30
 RANK40_CATEGORIES = frozenset({"weapon", "archwing_weapon", "necramech"})
 
 COMPANION_TYPES = frozenset(
-    {"Sentinel", "Kavat", "Kubrow", "Moa", "Hound", "Predasite", "Vulpaphyla"}
+    {"SENTINEL", "KAVAT", "KUBROW", "MOA", "HOUND", "PREDASITE", "VULPAPHYLA"}
 )
 
 MODULAR_PATH_MARKERS = {
@@ -158,7 +251,91 @@ def is_excluded(de: DeRecord) -> str | None:
     """Reviewed reason when the record is out of scope, else None."""
     return EXCLUDED_PRODUCT_CATEGORIES.get(de.product_category or "")
 
+
 _ARCHWING_PREFIX = "<ARCHWING> "
+
+
+@dataclass(frozen=True)
+class UncountedDisposition:
+    """The record stays in the catalog but can never earn Mastery."""
+
+    reason: str
+    evidence: str = ""
+
+
+@dataclass(frozen=True)
+class ExcludedDisposition:
+    """The record is not catalog equipment at all."""
+
+    reason: str
+    evidence: str = ""
+
+
+Disposition = UncountedDisposition | ExcludedDisposition | None
+
+
+class ExcludedRecord(NormalizationError):
+    """A reviewed disposition keeps this record out of the catalog."""
+
+    def __init__(self, reason: str, evidence: str = "") -> None:
+        super().__init__(reason)
+        self.reason = reason
+        self.evidence = evidence
+
+
+def component_family(de: DeRecord, overrides: Overrides) -> ComponentFamily | None:
+    """The reviewed modular family this DE record belongs to, if any."""
+    for family in overrides.component_families:
+        if family.de_path_marker in de.unique_name:
+            return family
+    return None
+
+
+def disposition_for(
+    de: DeRecord | None,
+    wiki: WikiRecord | None,
+    overrides: Overrides,
+) -> Disposition:
+    """Reviewed disposition for one record, or None when tracked.
+
+    A DE record and its Wiki entry are both optional so that a
+    Wiki-only entry can be classified too. Order matters: an explicit
+    record decision wins over a path rule, a path rule wins over a
+    family default, and wiki-side decisions apply only when the record
+    is still undecided.
+    """
+    if de is not None:
+        reason = is_excluded(de)
+        if reason is not None:
+            return ExcludedDisposition(reason)
+        for record in overrides.uncounted_de_records:
+            if de.unique_name == record.de_external_id:
+                return UncountedDisposition(record.reason, record.evidence)
+        for record in overrides.excluded_de_records:
+            if de.unique_name == record.de_external_id:
+                return ExcludedDisposition(record.reason, record.evidence)
+        for path in overrides.excluded_de_paths:
+            if path.marker in de.unique_name:
+                return ExcludedDisposition(path.reason, path.evidence)
+        family = component_family(de, overrides)
+        if family is not None and family.mastery_component_marker not in de.unique_name:
+            return ExcludedDisposition(family.component_reason, family.evidence)
+    if wiki is not None:
+        for entry in overrides.excluded_wiki_classes:
+            if wiki.class_ == entry.wiki_class:
+                return ExcludedDisposition(entry.reason, entry.evidence)
+        for entry in overrides.excluded_wiki_entries:
+            if wiki.internal_name == entry.wiki_internal_name:
+                return ExcludedDisposition(entry.reason, entry.evidence)
+        for entry in overrides.uncounted_wiki_classes:
+            if wiki.class_ == entry.wiki_class:
+                return UncountedDisposition(entry.reason, entry.evidence)
+        if wiki.ignore_in_mastery_count is True:
+            return UncountedDisposition(
+                "The Wiki module marks this entry as ignored in the Mastery "
+                f"count (_IgnoreInMasteryCount = true on {wiki.internal_name})."
+            )
+    return None
 
 
 def normalize_item(
@@ -166,8 +343,15 @@ def normalize_item(
     wiki: WikiRecord | None,
     policies: Mapping[str, tuple[MasteryKind, int, CreditGate]] | None = None,
     mastery_requirement_overrides: Mapping[str, int] | None = None,
+    overrides: Overrides | None = None,
 ) -> CatalogItem:
-    """Combine a DE and Wiki record into a CatalogItem."""
+    """Combine a DE and Wiki record into a CatalogItem.
+
+    Raises ExcludedRecord when a reviewed disposition keeps the record
+    out of the catalog; callers that want to report exclusions instead
+    should ask disposition_for() first.
+    """
+    reviews = overrides if overrides is not None else EMPTY_OVERRIDES
     policy_table = policies if policies is not None else POLICIES
     override_id = f"de:{de.unique_name}"
     mr_override = (
@@ -175,12 +359,44 @@ def normalize_item(
         if mastery_requirement_overrides is not None
         else None
     )
-    category, subcategory = derive_category(de, wiki)
-    try:
-        kind, points, gate = policy_table[category]
-    except KeyError:
-        raise UnknownMasteryPolicy(category) from None
-    max_rank = _resolve_max_rank(de, wiki, category)
+    disposition = disposition_for(de, wiki, reviews)
+    if isinstance(disposition, ExcludedDisposition):
+        raise ExcludedRecord(disposition.reason, disposition.evidence)
+    uncounted = isinstance(disposition, UncountedDisposition)
+    for override in reviews.counted_overrides:
+        if de.unique_name == override.de_external_id:
+            uncounted = False
+    family = component_family(de, reviews)
+    if family is not None:
+        # A reviewed component family supplies the policy and the rank
+        # cap; the wiki still supplies display data and provenance.
+        category = family.category
+        subcategory = family.subcategory
+        kind = MasteryKind.PER_RANK
+        points = family.points_per_rank
+        gate = CreditGate(family.credit_gate)
+        max_rank = family.max_rank
+    else:
+        category, subcategory = derive_category(de, wiki)
+        try:
+            kind, points, gate = policy_table[category]
+        except KeyError:
+            raise UnknownMasteryPolicy(category) from None
+        if (
+            category == "companion"
+            and wiki is not None
+            and wiki.type is not None
+            and wiki.type.upper() in reviews.gilded_types()
+        ):
+            gate = CreditGate.GILDED
+        max_rank = _resolve_max_rank(de, wiki, category)
+    for override in reviews.credit_gate_overrides:
+        if de.unique_name == override.de_external_id:
+            gate = CreditGate(override.credit_gate)
+    if uncounted:
+        kind = MasteryKind.NONE
+        points = 0
+        gate = CreditGate.NONE
     rank_unlock = _resolve_rank_unlock(max_rank, category)
     mastery_requirement = _resolve_mastery_requirement(de, wiki, mr_override)
     policy = MasteryPolicy(
@@ -192,10 +408,14 @@ def normalize_item(
     )
     external_ids = [ExternalId("de", de.unique_name, de.name)] # list of external IDs for this item, starting with the DE record
     if wiki is not None:
-        wiki_external = wiki.link or wiki.name or wiki.internal_name
-        external_ids.append(ExternalId("wiki", wiki_external, wiki.name))
+        # The Wiki InternalName is the stable identity bridge: two items
+        # (a Prime variant and its base, for example) can share a page
+        # link, so the link is only a display reference.
+        external_ids.append(ExternalId("wiki", wiki.internal_name, wiki.name))
     provenance = {"name": SourceReference("de", de.unique_name)} # map of what source provided which field.
-    if wiki is not None:
+    if family is not None:
+        provenance["category"] = SourceReference("reviewed", f"family:{family.name}")
+    elif wiki is not None:
         provenance["category"] = SourceReference("wiki", wiki.internal_name)
     else:
         provenance["category"] = SourceReference("de", de.unique_name)
@@ -210,7 +430,15 @@ def normalize_item(
             )
         else:
             provenance["mastery_requirement"] = SourceReference("de", de.unique_name)
-    if wiki is not None and wiki.max_rank is not None:
+    if uncounted:
+        provenance["mastery_policy"] = SourceReference(
+            "reviewed", "disposition:uncounted"
+        )
+    elif family is not None:
+        provenance["mastery_policy"] = SourceReference(
+            "reviewed", f"family:{family.name}"
+        )
+    elif wiki is not None and wiki.max_rank is not None:
         provenance["mastery_policy"] = SourceReference("wiki", wiki.internal_name)
     elif de.max_level_cap is not None:
         provenance["mastery_policy"] = SourceReference("de", de.unique_name)
@@ -229,8 +457,8 @@ def normalize_item(
         subcategory=subcategory,
         mastery_requirement=mastery_requirement,
         mastery_policy=policy,
-        is_mastery_counted=True,
-        is_modular=category == "modular",
+        is_mastery_counted=not uncounted,
+        is_modular=family is not None or category == "modular",
         wiki_page=wiki_page,
         external_ids=tuple(external_ids),
         provenance=provenance,
@@ -267,7 +495,7 @@ def _wiki_category(wiki: WikiRecord) -> tuple[str, str | None] | None:
             return "archwing", None
         case (_, _, "Necramech"):
             return "necramech", None
-        case (_, _, t) if t in COMPANION_TYPES:
+        case (_, _, t) if t is not None and t.upper() in COMPANION_TYPES:
             return "companion", None
     return None
 

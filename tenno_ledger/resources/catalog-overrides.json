@@ -15,6 +15,18 @@
       "de_external_id": "/Lotus/Types/Sentinels/SentinelPowersuits/PrimeWyrmPowerSuit",
       "wiki_link": "Wyrm/Prime",
       "reason": "Wiki InternalName incorrectly repeats WyrmPowerSuit for Wyrm Prime; DE PrimeWyrmPowerSuit is canonical."
+    },
+    {
+      "de_external_id": "/Lotus/Weapons/Tenno/LongGuns/TnInkRifle/TnInkRifleWeapon",
+      "wiki_link": "Enkaus",
+      "reason": "The wiki entry stores the display name 'Enkaus' in InternalName instead of a /Lotus path; display name and release match this DE record.",
+      "evidence": "https://wiki.warframe.com/w/Enkaus"
+    },
+    {
+      "de_external_id": "/Lotus/Weapons/Tenno/Melee/Swords/DarkSword/DarkSwordDaggerHybridWeapon",
+      "wiki_link": "Dark Split-Sword",
+      "reason": "The Dark Split-Sword is one weapon with two stances; the wiki splits it into two entries (same page link) while the DE HybridWeapon record is the single identity. Both stance entries are listed as excluded wiki entries so only the aliased one survives.",
+      "evidence": "https://wiki.warframe.com/w/Dark_Split-Sword"
     }
   ],
   "mastery_requirement_overrides": [
@@ -32,6 +44,265 @@
       "item_id": "de:/Lotus/Powersuits/Garuda/GarudaPrimeClaws",
       "mastery_requirement": 1,
       "reason": "Exalted weapon tied to Garuda Prime; Warframe Wiki Module:Weapons/data/melee reports Mastery 1."
+    },
+    {
+      "item_id": "de:/Lotus/Weapons/Tenno/Melee/Swords/DarkSword/DarkSwordDaggerHybridWeapon",
+      "mastery_requirement": 5,
+      "reason": "DE reports masteryReq 0 for the Dark Split-Sword while the Warframe Wiki reports Mastery 5.",
+      "evidence": "https://wiki.warframe.com/w/Dark_Split-Sword"
+    }
+  ],
+  "credit_gate_overrides": [
+    {
+      "de_external_id": "/Lotus/Weapons/Operator/Pistols/DrifterPistol/DrifterPistolPlayerWeapon",
+      "credit_gate": "none",
+      "reason": "Sirocco is granted pre-Gilded by The New War, so it earns Mastery without a gilding step.",
+      "evidence": "https://wiki.warframe.com/w/Sirocco"
+    }
+  ],
+  "component_families": [
+    {
+      "name": "zaw",
+      "de_path_marker": "/ModularMelee",
+      "mastery_component_marker": "/Tip",
+      "category": "modular",
+      "subcategory": "zaw",
+      "points_per_rank": 100,
+      "max_rank": 30,
+      "credit_gate": "gilded",
+      "component_reason": "Only the Zaw strike awards Mastery; grips and links are components.",
+      "evidence": "https://wiki.warframe.com/w/Zaw"
+    },
+    {
+      "name": "kitgun",
+      "de_path_marker": "/SUModular",
+      "mastery_component_marker": "/Barrel",
+      "category": "modular",
+      "subcategory": "kitgun",
+      "points_per_rank": 100,
+      "max_rank": 30,
+      "credit_gate": "gilded",
+      "component_reason": "Only the Kitgun chamber awards Mastery; grips and loaders are components.",
+      "evidence": "https://wiki.warframe.com/w/Kitgun"
+    },
+    {
+      "name": "kitgun",
+      "de_path_marker": "/InfKitGun",
+      "mastery_component_marker": "/Barrels/",
+      "category": "modular",
+      "subcategory": "kitgun",
+      "points_per_rank": 100,
+      "max_rank": 30,
+      "credit_gate": "gilded",
+      "component_reason": "Only the Kitgun chamber awards Mastery; grips and loaders are components.",
+      "evidence": "https://wiki.warframe.com/w/Kitgun"
+    },
+    {
+      "name": "amp",
+      "de_path_marker": "/OperatorAmplifiers/",
+      "mastery_component_marker": "Barrel",
+      "category": "modular",
+      "subcategory": "amp",
+      "points_per_rank": 100,
+      "max_rank": 30,
+      "credit_gate": "gilded",
+      "component_reason": "Only the Amp prism awards Mastery; scaffolds and braces are components.",
+      "evidence": "https://wiki.warframe.com/w/Amp"
+    },
+    {
+      "name": "k_drive",
+      "de_path_marker": "/HoverboardParts/",
+      "mastery_component_marker": "Deck",
+      "category": "modular",
+      "subcategory": "k_drive",
+      "points_per_rank": 200,
+      "max_rank": 30,
+      "credit_gate": "none",
+      "component_reason": "Only the K-Drive board awards Mastery; reactors, noses, and jets are cosmetic components. K-Drives need no gilding.",
+      "evidence": "https://wiki.warframe.com/w/K-Drive"
+    },
+    {
+      "name": "moa",
+      "de_path_marker": "/MoaPets/MoaPetParts/",
+      "mastery_component_marker": "MoaPetHead",
+      "category": "companion",
+      "points_per_rank": 200,
+      "max_rank": 30,
+      "credit_gate": "gilded",
+      "component_reason": "Only the MOA model awards Mastery; cores, gyros, and brackets are components.",
+      "evidence": "https://wiki.warframe.com/w/MOA_(Companion)"
+    },
+    {
+      "name": "hound",
+      "de_path_marker": "/ZanukaPets/ZanukaPetParts/",
+      "mastery_component_marker": "ZanukaPetPartHead",
+      "category": "companion",
+      "points_per_rank": 200,
+      "max_rank": 30,
+      "credit_gate": "gilded",
+      "component_reason": "Only the Hound model awards Mastery; bodies, legs, and tails are components.",
+      "evidence": "https://wiki.warframe.com/w/Hound_(Companion)"
+    }
+  ],
+  "excluded_de_paths": [
+    {
+      "marker": "/CreaturePets/CreaturePetParts/",
+      "reason": "Predasite and Vulpaphyla antigens and parts are crafting components, not Mastery-bearing equipment.",
+      "evidence": "https://wiki.warframe.com/w/Predasite"
+    },
+    {
+      "marker": "/Items/Deimos/WoundedInfested",
+      "reason": "Wounded Predasite and Vulpaphyla reward items are captured creatures, not equipment; the companion itself is a separate record.",
+      "evidence": "https://wiki.warframe.com/w/Vulpaphyla"
+    },
+    {
+      "marker": "PvPVariant",
+      "reason": "Conclave instance variant of equipment that is already represented by its normal record; mastery is granted once per variant.",
+      "evidence": "https://wiki.warframe.com/w/Mastery_Rank"
+    }
+  ],
+  "excluded_de_records": [
+    {
+      "de_external_id": "/Lotus/Powersuits/SiriusOrion/OrionSuit",
+      "reason": "The secondary son from Sirius & Orion does not award Mastery and is not a Warframe.",
+      "evidence": "https://wiki.warframe.com/w/Mastery_Rank"
+    },
+    {
+      "de_external_id": "/Lotus/Weapons/Tenno/Grimoire/TnDoppelgangerGrimoire",
+      "reason": "Coverage gap: the Wiki describes the Grimoire with InternalName /Lotus/Weapons/Tenno/Grimoire/TnGrimoire, while the Public Export only ships the TnDoppelgangerGrimoire asset. The two assets are not proven to be the same item, so the record is excluded rather than guessed into the catalog.",
+      "evidence": "https://wiki.warframe.com/w/Grimoire"
+    },
+    {
+      "de_external_id": "/Lotus/Weapons/Tenno/Archwing/Primary/TnConcreteArchgun/TnConcreteArchgunWeapon",
+      "reason": "Coverage gap: the Wiki archwing module lists Mandonel entries without any InternalName, so no structured identity exists to match this DE record. Excluded rather than matched by display name.",
+      "evidence": "https://wiki.warframe.com/w/Mandonel"
+    }
+  ],
+  "uncounted_de_records": [
+    {
+      "de_external_id": "/Lotus/Powersuits/Garuda/GarudaClaws",
+      "reason": "Garuda Talons gain ranks but do not award Mastery, unlike other Claw weapons.",
+      "evidence": "https://wiki.warframe.com/w/Garuda_Talons"
+    },
+    {
+      "de_external_id": "/Lotus/Powersuits/Garuda/GarudaPrimeClaws",
+      "reason": "Garuda Prime Talons gain ranks but do not award Mastery, unlike other Claw weapons.",
+      "evidence": "https://wiki.warframe.com/w/Garuda_Talons"
+    }
+  ],
+  "uncounted_wiki_classes": [
+    {
+      "wiki_class": "Exalted Weapon",
+      "reason": "Exalted weapons gain ranks but never contribute to Mastery Rank; they stay visible as untracked equipment.",
+      "evidence": "https://wiki.warframe.com/w/Exalted_Weapon"
+    }
+  ],
+  "excluded_wiki_classes": [
+    {
+      "wiki_class": "Claws (Beast)",
+      "reason": "Kubrow, Kavat, Predasite, and Vulpaphyla weapons do not award Mastery; the companion itself does.",
+      "evidence": "https://wiki.warframe.com/w/Mastery_Rank"
+    },
+    {
+      "wiki_class": "Ordnance",
+      "reason": "Railjack armaments do not award Mastery; only Railjack Intrinsics do.",
+      "evidence": "https://wiki.warframe.com/w/Mastery_Rank"
+    },
+    {
+      "wiki_class": "Turret",
+      "reason": "Railjack armaments do not award Mastery; only Railjack Intrinsics do.",
+      "evidence": "https://wiki.warframe.com/w/Mastery_Rank"
+    },
+    {
+      "wiki_class": "Fishing Spear",
+      "reason": "Fishing spears are tools and do not award Mastery.",
+      "evidence": "https://wiki.warframe.com/w/Fishing"
+    },
+    {
+      "wiki_class": "Parazon",
+      "reason": "The Parazon is a hacking tool and does not award Mastery.",
+      "evidence": "https://wiki.warframe.com/w/Parazon"
+    },
+    {
+      "wiki_class": "Unique",
+      "reason": "Enemy and ability oddities (Noodletron, Razorflies, Thermian RPG) are not player equipment and do not award Mastery.",
+      "evidence": "https://wiki.warframe.com/w/Mastery_Rank"
+    }
+  ],
+  "excluded_wiki_entries": [
+    {
+      "wiki_internal_name": "/Lotus/Weapons/Tenno/Melee/Swords/DarkSword/DarkSwordDaggerDuals",
+      "reason": "Dark Split-Sword stance entry; the DE HybridWeapon record is the single canonical identity. The aliased entry loses this internal name and is unaffected.",
+      "evidence": "https://wiki.warframe.com/w/Dark_Split-Sword"
+    },
+    {
+      "wiki_internal_name": "/Lotus/Weapons/Tenno/Melee/Swords/DarkSword/DarkSwordDaggerSingle",
+      "reason": "Dark Split-Sword stance entry; the DE HybridWeapon record is the single canonical identity. The aliased entry loses this internal name and is unaffected.",
+      "evidence": "https://wiki.warframe.com/w/Dark_Split-Sword"
+    },
+    {
+      "wiki_internal_name": "NpcThrowGrenadeWeapon",
+      "reason": "Non-player weapon entry with no DE record.",
+      "evidence": "https://wiki.warframe.com/w/Mastery_Rank"
+    },
+    {
+      "wiki_internal_name": "/Lotus/Types/Restoratives/Consumable/SpearFishingSpearB",
+      "reason": "Wiki data quirk: this InternalName belongs to the Ebisu Spear but is repeated on an entry named Thermian RPG with MaxRank 40.",
+      "evidence": "https://wiki.warframe.com/w/Thermian_RPG"
+    },
+    {
+      "wiki_internal_name": "/Lotus/Powersuits/Excalibur/DarkExcalibur",
+      "reason": "Regional Excalibur Umbra Prime variant with no DE Public Export record.",
+      "evidence": "https://wiki.warframe.com/w/Excalibur_Umbra_Prime"
+    },
+    {
+      "wiki_internal_name": "/Lotus/Powersuits/Wraith/Reaper",
+      "reason": "Sevagoth's Shadow is an ability form, not separate equipment, and does not award Mastery.",
+      "evidence": "https://wiki.warframe.com/w/Mastery_Rank"
+    },
+    {
+      "wiki_internal_name": "/Lotus/Powersuits/Wraith/SevagothShadowPrime",
+      "reason": "Sevagoth Prime's Shadow is an ability form, not separate equipment, and does not award Mastery.",
+      "evidence": "https://wiki.warframe.com/w/Mastery_Rank"
+    },
+    {
+      "wiki_internal_name": "/Lotus/Powersuits/Stalker/Stalker",
+      "reason": "The playable Stalker is not obtainable equipment in the Public Export and does not award Mastery.",
+      "evidence": "https://wiki.warframe.com/w/Stalker"
+    }
+  ],
+  "gilded_companion_types": [
+    {
+      "wiki_type": "MOA",
+      "reason": "MOAs must be gilded before they award Mastery; progression is tied to the Model.",
+      "evidence": "https://wiki.warframe.com/w/MOA_(Companion)"
+    },
+    {
+      "wiki_type": "Hound",
+      "reason": "Hounds must be gilded before they award Mastery; progression is tied to the Model.",
+      "evidence": "https://wiki.warframe.com/w/Hound_(Companion)"
+    },
+    {
+      "wiki_type": "Predasite",
+      "reason": "Predasites must be gilded before they award Mastery.",
+      "evidence": "https://wiki.warframe.com/w/Mastery_Rank"
+    },
+    {
+      "wiki_type": "Vulpaphyla",
+      "reason": "Vulpaphylas must be gilded before they award Mastery.",
+      "evidence": "https://wiki.warframe.com/w/Mastery_Rank"
+    }
+  ],
+  "counted_overrides": [
+    {
+      "de_external_id": "/Lotus/Weapons/Tenno/Archwing/Primary/PrimeCorvas/PrimeCorvasWeapon",
+      "reason": "Wiki data error: the unflagged 'Corvas Prime' entry reuses the base Corvas InternalName, so this DE record can only match the entry flagged _IgnoreInMasteryCount. Corvas Prime does award Mastery.",
+      "evidence": "https://wiki.warframe.com/w/Corvas_Prime"
+    },
+    {
+      "de_external_id": "/Lotus/Weapons/Tenno/Melee/Swords/DarkSword/DarkSwordDaggerHybridWeapon",
+      "reason": "The Wiki counts the Dark Split-Sword once through its unflagged Heavy Blade entry, while the aliased entry carries the ignore flag. The DE HybridWeapon record is one weapon and does award Mastery.",
+      "evidence": "https://wiki.warframe.com/w/Dark_Split-Sword"
     }
   ]
 }

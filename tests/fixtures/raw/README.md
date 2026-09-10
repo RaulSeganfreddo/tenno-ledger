@@ -150,11 +150,34 @@ part_kdrive_deck: those DE part IDs are not represented in any fetched module
 15. Weapon entries carry a `Mastery` field (MR requirement); Warframe,
     Archwing, Necramech, and Companion entries do not. DE export has the same
     gap, so MR for those families has no structured source in either feed.
-16. No module exposes points-per-rank, gilding gates, or "is mastery counted"
-    flags. Those policy values will be reviewed constants with documented
-    evidence (catalog-overrides.json), not parsed data.
+16. No module exposes points-per-rank values. The full-catalog build did find a
+    structured ignore flag, `_IgnoreInMasteryCount = true`, on entries that do
+    not earn Mastery on their own (exalted weapons, beast claws, Railjack
+    armaments, and the second "Atmosphere" entry of an Archgun). Gilding gates
+    and "is mastery counted" decisions for whole families are reviewed
+    constants with documented evidence in `catalog-overrides.json`, not parsed
+    data.
 
-## Open questions for the normalization session
+## Resolved during the full-catalog build
+
+The open questions below were answered when the full Public Export and Wiki
+modules were retrieved through `tools/fetch_sources.py` and reviewed with
+`tools/catalog_report.py`:
+
+- Only the mastery component of a modular family counts: Zaw **strikes**,
+  Kitgun **chambers**, Amp **prisms**, K-Drive **boards**, and the MOA/Hound
+  **models**. Grips, links, loaders, scaffolds, braces, reactors, noses, jets,
+  cores, gyros, brackets, bodies, legs, and tails are components.
+- K-Drive boards award 200 points per rank without gilding; MOAs, Hounds,
+  Predasites, and Vulpaphylas award 200 per rank and must be gilded.
+- MR requirements for Warframes, Archwings, Necramechs, and Companions still
+  have no structured source; they are reported as unknown rather than guessed.
+- The Plexus is absent from both sources and is a declared v0.1 coverage gap,
+  together with the Grimoire and Mandonel asset mismatches.
+
+The earlier open questions are kept below as the historical spike record.
+
+## Open questions from the original spike
 
 - points-per-rank values per family (100 vs 200) and the gilding credit gate:
   no structured source found; needs reviewed constants with evidence

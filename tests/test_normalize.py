@@ -7,22 +7,44 @@ import pytest
 from tenno_ledger.data import normalize as normalize_mod
 from tenno_ledger.data.normalize import (
     ConflictingSourceValues,
+    ExcludedDisposition,
+    ExcludedRecord,
     MissingRankData,
     UnclassifiableItem,
     UnknownMasteryPolicy,
     derive_category,
     dedupe_wiki_records,
+    disposition_for,
+    find_name_only_candidates,
     is_excluded,
     match_records,
     normalize_item,
+)
+from tenno_ledger.data.overrides import (
+    ComponentFamily,
+    CountedOverride,
+    Overrides,
+    RecordExclusion,
+    load_overrides,
 )
 from tenno_ledger.data.public_export import DeRecord, parse_record
 from tenno_ledger.data.wiki import WikiRecord, parse_extract
 from tenno_ledger.models import CreditGate, ExternalId, MasteryKind, RankUnlock
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "raw"
+OVERRIDES_PATH = (
+    Path(__file__).resolve().parents[1]
+    / "tenno_ledger"
+    / "resources"
+    / "catalog-overrides.json"
+)
 
 SKANA = "/Lotus/Weapons/Tenno/Melee/LongSword/LongSword"
+
+
+def load_reviewed_overrides():
+    """The reviewed disposition file shipped with the application."""
+    return load_overrides(OVERRIDES_PATH)
 
 
 def load_de(stem: str) -> DeRecord:
@@ -69,7 +91,7 @@ def test_skana_standard_weapon() -> None:
     assert policy.rank_unlock is RankUnlock.FIXED
     assert item.external_ids == (
         ExternalId("de", SKANA, "Skana"),
-        ExternalId("wiki", "Skana", "Skana"),
+        ExternalId("wiki", SKANA, "Skana"),
     )
     assert set(item.provenance) == {
         "name",
@@ -126,11 +148,38 @@ def test_verglas_companion_weapon() -> None:
     assert item.mastery_policy.max_rank == 30
 
 
-def test_artemis_bow_exalted() -> None:
-    item = normalize("exalted_artemis_bow")
+def test_artemis_bow_exalted_is_uncounted() -> None:
+    """Exalted weapons stay visible but never earn Mastery."""
+    overrides = load_reviewed_overrides()
+    item = normalize_item(
+        load_de("exalted_artemis_bow"),
+        load_wiki("exalted_artemis_bow"),
+        overrides=overrides,
+    )
     assert item.category == "weapon"
     assert item.subcategory == "exalted"
-    assert item.mastery_policy.points_per_rank == 100
+    assert item.is_mastery_counted is False
+    assert item.mastery_policy.kind is MasteryKind.NONE
+    assert item.mastery_policy.points_per_rank == 0
+    assert item.mastery_policy.max_rank == 30
+
+
+def test_modular_component_is_excluded() -> None:
+    """A Zaw grip is a component and must never become a catalog item."""
+    overrides = load_reviewed_overrides()
+    with pytest.raises(ExcludedRecord, match="strike"):
+        normalize_item(load_de("part_zaw_grip"), None, overrides=overrides)
+
+
+def test_k_drive_board_is_a_de_only_item() -> None:
+    """The board has no wiki entry but is still Mastery-bearing."""
+    overrides = load_reviewed_overrides()
+    item = normalize_item(load_de("part_kdrive_deck"), None, overrides=overrides)
+    assert item.category == "modular"
+    assert item.subcategory == "k_drive"
+    assert item.is_modular is True
+    assert item.mastery_policy.points_per_rank == 200
+    assert item.mastery_policy.credit_gate is CreditGate.NONE
     assert item.mastery_policy.max_rank == 30
 
 
@@ -337,3 +386,165 @@ def test_dedupe_wiki_records_keeps_first() -> None:
     kept, dropped = dedupe_wiki_records([first, duplicate])
     assert kept == [first]
     assert dropped == 1
+
+
+def _wiki(internal_name: str, name: str) -> WikiRecord:
+    return WikiRecord(
+        internal_name=internal_name,
+        name=name,
+        link=name,
+        family=None,
+        class_=None,
+        slot=None,
+        type=None,
+        mastery=None,
+        max_rank=None,
+    )
+
+
+def test_name_only_possible_match_is_reported_not_applied() -> None:
+    """Name equality produces a diagnostic, never a match."""
+    de = load_de("weapon_skana")  # Skana, uniqueName /Lotus/.../LongSword
+    other = parse_record(
+        {
+            "uniqueName": "/Lotus/Weapons/Tenno/Melee/LongSword/SkanaPrime",
+            "name": "Skana",
+            "productCategory": "Melee",
+        }
+    )
+    wiki = _wiki("/Lotus/Weapons/Tenno/Melee/LongSword/SkanaPrimeWrapper", "Skana")
+    candidates = find_name_only_candidates([de, other], [wiki])
+    assert [(c.de_unique_name, c.wiki_internal_name) for c in candidates] == [
+        (de.unique_name, wiki.internal_name),
+        (other.unique_name, wiki.internal_name),
+    ]
+    # match_records still pairs only by internal name: both stay unmatched.
+    result = match_records([de, other], [wiki])
+    assert result.items == ()
+    assert [record.unique_name for record in result.unmatched] == [
+        de.unique_name,
+        other.unique_name,
+    ]
+
+
+def test_name_only_candidates_skip_agreeing_internal_names() -> None:
+    de = load_de("weapon_skana")
+    wiki = load_wiki("weapon_skana")
+    assert find_name_only_candidates([de], [wiki]) == ()
+
+
+def _wiki_record(internal_name: str, name: str, *, flag=None, class_=None, slot=None):
+    return WikiRecord(
+        internal_name=internal_name,
+        name=name,
+        link=name,
+        family=None,
+        class_=class_,
+        slot=slot,
+        type=None,
+        mastery=None,
+        max_rank=30,
+        ignore_in_mastery_count=flag,
+    )
+
+
+def test_dedupe_prefers_the_entry_that_is_not_ignored() -> None:
+    """The Wiki repeats internal names for a second weapon mode."""
+    atmosphere = _wiki_record("/Lotus/A", "Corvas (Atmosphere)", flag=True)
+    space = _wiki_record("/Lotus/A", "Corvas", flag=None)
+    kept, dropped = dedupe_wiki_records([atmosphere, space])
+    assert [record.name for record in kept] == ["Corvas"]
+    assert dropped == 1
+    # Order is preserved and an unflagged entry later in the list wins.
+    kept, _ = dedupe_wiki_records([space, atmosphere])
+    assert [record.name for record in kept] == ["Corvas"]
+
+
+def test_wiki_ignore_flag_marks_the_item_uncounted() -> None:
+    """A surviving ignored entry stays visible but earns nothing."""
+    de = parse_record(
+        {
+            "uniqueName": "/Lotus/A",
+            "name": "Oddity",
+            "productCategory": "LongGuns",
+        }
+    )
+    wiki = _wiki_record("/Lotus/A", "Oddity", flag=True, class_="Rifle", slot="Primary")
+    item = normalize_item(de, wiki)
+    assert item.is_mastery_counted is False
+    assert item.mastery_policy.kind is MasteryKind.NONE
+
+
+def test_reviewed_counted_override_beats_the_wiki_flag() -> None:
+    de = parse_record(
+        {
+            "uniqueName": "/Lotus/A",
+            "name": "Oddity",
+            "productCategory": "LongGuns",
+        }
+    )
+    wiki = _wiki_record("/Lotus/A", "Oddity", flag=True, class_="Rifle", slot="Primary")
+    overrides = Overrides(
+        counted_overrides=(
+            CountedOverride(de_external_id="/Lotus/A", reason="Reviewed"),
+        )
+    )
+    item = normalize_item(de, wiki, overrides=overrides)
+    assert item.is_mastery_counted is True
+    assert item.mastery_policy.points_per_rank == 100
+
+
+def test_explicit_record_exclusion_beats_the_family_default() -> None:
+    """A reviewed record decision wins over a component family rule."""
+    de = parse_record(
+        {
+            "uniqueName": "/Lotus/Types/Vehicles/Hoverboard/Parts/BoardDeck",
+            "name": "Board",
+            "productCategory": "Pistols",
+        }
+    )
+    family = ComponentFamily(
+        name="k_drive",
+        de_path_marker="/Hoverboard",
+        mastery_component_marker="Deck",
+        category="modular",
+        subcategory="k_drive",
+        points_per_rank=200,
+        max_rank=30,
+        credit_gate="none",
+        component_reason="Only the board counts.",
+    )
+    overrides = Overrides(
+        component_families=(family,),
+        excluded_de_records=(
+            RecordExclusion(de_external_id=de.unique_name, reason="Reviewed out"),
+        ),
+    )
+    disposition = disposition_for(de, None, overrides)
+    assert isinstance(disposition, ExcludedDisposition)
+    assert disposition.reason == "Reviewed out"
+
+
+def test_component_family_default_excludes_other_components() -> None:
+    family = ComponentFamily(
+        name="k_drive",
+        de_path_marker="/Hoverboard",
+        mastery_component_marker="Deck",
+        category="modular",
+        subcategory="k_drive",
+        points_per_rank=200,
+        max_rank=30,
+        credit_gate="none",
+        component_reason="Only the board counts.",
+    )
+    overrides = Overrides(component_families=(family,))
+    jet = parse_record(
+        {
+            "uniqueName": "/Lotus/Types/Vehicles/Hoverboard/Parts/JetEngine",
+            "name": "Jet",
+            "productCategory": "Pistols",
+        }
+    )
+    disposition = disposition_for(jet, None, overrides)
+    assert isinstance(disposition, ExcludedDisposition)
+    assert disposition.reason == "Only the board counts."
