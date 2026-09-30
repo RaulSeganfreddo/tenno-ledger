@@ -86,39 +86,59 @@ def write_cache(
 ) -> None:
     """Write payloads and then the provenance manifest.
 
-    The manifest is written last so an interrupted fetch never leaves a
-    cache that looks complete.
+    Every target path is validated before the first write, each payload
+    is staged in its target directory and moved into place, and the
+    manifest is written last, so a reader never sees a manifest that
+    promises payloads that are not there and no partial file survives a
+    failure.
+
+    The payload set is still not swapped atomically: a failure after some
+    payloads were replaced leaves those files disagreeing with the
+    previous manifest. load_payload() detects that with its digest check
+    and fails closed instead of returning the wrong bytes.
     """
     cache_dir = Path(cache_dir)
+    targets = [
+        (_payload_path(cache_dir, source.path), source, payload)
+        for source, payload in payloads
+    ]
     cache_dir.mkdir(parents=True, exist_ok=True)
-    entries: list[CachedSource] = []
-    for source, payload in payloads:
-        target = _payload_path(cache_dir, source.path)
+    for target, _, payload in targets:
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(payload)
-        entries.append(source)
+        _write_file(target, payload)
     manifest = {
         "schema_version": CACHE_SCHEMA_VERSION,
         "sources": [
             {
-                "kind": entry.kind,
-                "name": entry.name,
-                "url": entry.url,
-                "revision": entry.revision,
-                "retrieved_at": entry.retrieved_at,
-                "sha256": entry.sha256,
-                "bytes": entry.bytes,
-                "path": entry.path,
+                "kind": source.kind,
+                "name": source.name,
+                "url": source.url,
+                "revision": source.revision,
+                "retrieved_at": source.retrieved_at,
+                "sha256": source.sha256,
+                "bytes": source.bytes,
+                "path": source.path,
             }
-            for entry in sorted(entries, key=lambda entry: entry.path)
+            for _, source, _ in sorted(targets, key=lambda item: item[1].path)
         ],
     }
-    temporary = cache_dir / f"{MANIFEST_NAME}.tmp"
-    temporary.write_text(
-        json.dumps(manifest, indent=2, sort_keys=True, ensure_ascii=False) + "\n",
-        encoding="utf-8",
+    _write_file(
+        cache_dir / MANIFEST_NAME,
+        (
+            json.dumps(manifest, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+        ).encode("utf-8"),
     )
-    temporary.replace(cache_dir / MANIFEST_NAME)
+
+
+def _write_file(target: Path, payload: bytes) -> None:
+    """Write one file through a temporary sibling and an atomic replace."""
+    temporary = target.with_name(f"{target.name}.tmp")
+    try:
+        temporary.write_bytes(payload)
+        temporary.replace(target)
+    except OSError:
+        temporary.unlink(missing_ok=True)
+        raise
 
 
 def read_cache(cache_dir: Path) -> tuple[CachedSource, ...]:
@@ -127,7 +147,7 @@ def read_cache(cache_dir: Path) -> tuple[CachedSource, ...]:
     manifest_path = cache_dir / MANIFEST_NAME
     try:
         text = manifest_path.read_text(encoding="utf-8")
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         raise SourceCacheError(
             f"source cache {manifest_path} is missing or unreadable ({exc}); "
             "run tools/fetch_sources.py first"
@@ -146,6 +166,10 @@ def read_cache(cache_dir: Path) -> tuple[CachedSource, ...]:
             _parse_entry(raw, f"cache.sources[{index}]")
             for index, raw in enumerate(raw_sources)
         ]
+    except (json.JSONDecodeError, RecursionError) as exc:
+        raise SourceCacheError(
+            f"source cache {manifest_path} is not valid JSON ({exc})"
+        ) from exc
     except JsonShapeError as exc:
         raise SourceCacheError(f"invalid source cache: {exc}") from exc
     if not sources:
@@ -259,7 +283,7 @@ def _aggregate_digest(lines: Iterable[str]) -> str:
 def _parse_de_manifest(payload: bytes, source: CachedSource) -> list[DeRecord]:
     try:
         data = json.loads(payload)
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
         raise SourceCacheError(
             f"cached manifest {source.name!r} is not valid JSON ({exc})"
         ) from exc

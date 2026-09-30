@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from tenno_ledger.data import source_cache
 from tenno_ledger.data.source_cache import (
     DE_SOURCE_NAME,
     KIND_DE_INDEX,
@@ -217,3 +218,79 @@ def test_load_payload_returns_exact_bytes(tmp_path: Path) -> None:
     cache_dir = sample_cache(tmp_path / "cache")
     source = next(s for s in read_cache(cache_dir) if s.kind == KIND_WIKI_MODULE)
     assert load_payload(cache_dir, source) == WIKI_LUA_PAYLOAD
+
+
+def test_write_cache_rejects_a_bad_path_before_writing(tmp_path: Path) -> None:
+    cache_dir = tmp_path / "cache"
+    with pytest.raises(SourceCacheError):
+        write_cache(
+            cache_dir,
+            [
+                cached(KIND_DE_MANIFEST, "ok", "de/ok.json", b"{}"),
+                cached(KIND_DE_MANIFEST, "bad", "../escape.json", b"{}"),
+            ],
+        )
+    assert not (cache_dir / "de" / "ok.json").exists()
+    assert not (cache_dir / MANIFEST_NAME).exists()
+
+
+def test_write_failure_midway_keeps_the_manifest_and_no_temp_files(
+    tmp_path: Path, monkeypatch
+) -> None:
+    cache_dir = tmp_path / "cache"
+    first = cached(KIND_DE_MANIFEST, "first", "de/first.json", b"old-first")
+    second = cached(KIND_DE_MANIFEST, "second", "de/second.json", b"old-second")
+    write_cache(cache_dir, [first, second])
+    assert not list(cache_dir.rglob("*.tmp"))
+    manifest_before = (cache_dir / MANIFEST_NAME).read_bytes()
+
+    calls = {"count": 0}
+    real_write = source_cache._write_file
+
+    def flaky(target: Path, payload: bytes) -> None:
+        calls["count"] += 1
+        if calls["count"] == 2:
+            raise OSError("disk full")
+        real_write(target, payload)
+
+    monkeypatch.setattr(source_cache, "_write_file", flaky)
+    with pytest.raises(OSError):
+        write_cache(cache_dir, [(first[0], b"new-first"), (second[0], b"new-second")])
+
+    assert (cache_dir / MANIFEST_NAME).read_bytes() == manifest_before
+    assert not list(cache_dir.rglob("*.tmp"))
+    assert read_cache(cache_dir)
+    # The payload replaced before the failure no longer matches the old
+    # manifest; the digest check fails closed instead of returning it.
+    with pytest.raises(SourceCacheError, match="digest"):
+        load_payload(cache_dir, first[0])
+
+
+def test_deeply_nested_manifest_is_reported_as_a_cache_error(
+    tmp_path: Path,
+) -> None:
+    cache_dir = tmp_path / "cache"
+    body = b"[" * 100_000 + b"]" * 100_000
+    write_cache(
+        cache_dir, [cached(KIND_DE_MANIFEST, "nested", "de/nested.json", body)]
+    )
+    with pytest.raises(SourceCacheError, match="not valid JSON"):
+        load_records(cache_dir)
+
+
+def test_deeply_nested_cache_manifest_is_a_cache_error(tmp_path: Path) -> None:
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir()
+    (cache_dir / source_cache.MANIFEST_NAME).write_text(
+        "[" * 100_000 + "]" * 100_000, encoding="utf-8"
+    )
+    with pytest.raises(SourceCacheError, match="not valid JSON"):
+        read_cache(cache_dir)
+
+
+def test_non_utf8_cache_manifest_is_a_cache_error(tmp_path: Path) -> None:
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir()
+    (cache_dir / source_cache.MANIFEST_NAME).write_bytes(b"\xff\xfe{")
+    with pytest.raises(SourceCacheError):
+        read_cache(cache_dir)
