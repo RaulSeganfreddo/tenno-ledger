@@ -9,9 +9,12 @@ Two input modes:
   ``tools/fetch_sources.py``; this is the mode that produces the real
   catalog.
 
-The builder validates the complete candidate before writing. It exits
-non-zero without replacing its last valid output when normalization or
-validation fails.
+The candidate itself is built by
+``tenno_ledger.data.normalize.build_catalog_candidate``, the same
+pipeline the application's catalog refresh will use. This tool only loads
+the inputs, reports failures on stderr, and writes the validated
+snapshot. It exits non-zero without replacing its last valid output
+when normalization or validation fails.
 """
 
 import argparse
@@ -24,23 +27,17 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from tenno_ledger.data.fixtures import load_records, load_source_metadata
 from tenno_ledger.data.normalize import (
-    ExcludedDisposition,
-    ExcludedRecord,
+    DuplicateDeRecordsError,
     NormalizationError,
-    apply_aliases,
-    component_family,
-    dedupe_de_records,
-    dedupe_wiki_records,
-    disposition_for,
-    is_excluded,
-    match_records,
-    normalize_item,
+    RecordNormalizationError,
+    SnapshotValidationError,
+    UnclassifiedRecordsError,
+    build_catalog_candidate,
 )
 from tenno_ledger.data.overrides import load_overrides
 from tenno_ledger.data.source_cache import SourceCacheError
 from tenno_ledger.data.source_cache import load_records as load_cached_records
-from tenno_ledger.models import CatalogItem
-from tenno_ledger.snapshot import build_snapshot, serialize, validate_snapshot
+from tenno_ledger.snapshot import serialize
 
 FIXTURES_DIR = PROJECT_ROOT / "tests" / "fixtures" / "raw"
 DEFAULT_CACHE_DIR = PROJECT_ROOT / "build" / "sources"
@@ -94,13 +91,17 @@ def load_inputs(args: argparse.Namespace):
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
     try:
-        de_raw, wiki_raw, sources, label = load_inputs(args)
+        de_records, wiki_records, sources, label = load_inputs(args)
     except SourceCacheError as exc:
         print(f"source cache error: {exc}", file=sys.stderr)
         return 1
-    dedupe = dedupe_de_records(de_raw)
-    if dedupe.conflicts:
-        for first, second in dedupe.conflicts:
+    overrides = load_overrides(OVERRIDES_PATH)
+    try:
+        candidate = build_catalog_candidate(
+            de_records, wiki_records, overrides, sources
+        )
+    except DuplicateDeRecordsError as exc:
+        for first, second in exc.conflicts:
             print(
                 f"duplicate DE record conflict for {first.unique_name}: "
                 f"{first.name!r} vs {second.name!r}",
@@ -108,91 +109,18 @@ def main(argv: list[str] | None = None) -> int:
             )
         print("catalog rejected, no output written", file=sys.stderr)
         return 1
-    de_records = list(dedupe.kept)
-    overrides = load_overrides(OVERRIDES_PATH)
-    wiki_records = apply_aliases(de_records, wiki_raw, overrides.aliases)
-    wiki_records, wiki_duplicates = dedupe_wiki_records(wiki_records)
-    mr_overrides = {
-        override.item_id: override.mastery_requirement
-        for override in overrides.mastery_requirement_overrides
-    }
-    out_of_scope = [record for record in de_records if is_excluded(record) is not None]
-    in_scope = [record for record in de_records if is_excluded(record) is None]
-    try:
-        match = match_records(in_scope, wiki_records)
-    except NormalizationError as exc:
-        print(f"matching failed: {exc}", file=sys.stderr)
-        return 1
-
-    items: list[CatalogItem] = []
-    excluded_count = len(out_of_scope)
-    uncounted_count = 0
-    unclassified: list[str] = []
-
-    def build(de, wiki) -> bool:
-        nonlocal uncounted_count
-        try:
-            item = normalize_item(
-                de,
-                wiki,
-                mastery_requirement_overrides=mr_overrides,
-                overrides=overrides,
-            )
-        except ExcludedRecord:
-            return False
-        except NormalizationError as exc:
-            print(
-                f"normalization failed for {de.unique_name}: {exc}",
-                file=sys.stderr,
-            )
-            raise
-        items.append(item)
-        if not item.is_mastery_counted:
-            uncounted_count += 1
-        return True
-
-    for de in match.unmatched:
-        disposition = disposition_for(de, None, overrides)
-        if isinstance(disposition, ExcludedDisposition):
-            excluded_count += 1
-            continue
-        family = component_family(de, overrides)
-        if family is None or family.mastery_component_marker not in de.unique_name:
-            unclassified.append(f"{de.name} ({de.unique_name})")
-            continue
-        try:
-            build(de, None)
-        except NormalizationError:
-            return 1
-
-    for de, wiki in match.items:
-        disposition = disposition_for(de, wiki, overrides)
-        if isinstance(disposition, ExcludedDisposition):
-            excluded_count += 1
-            continue
-        try:
-            if not build(de, wiki):
-                excluded_count += 1
-        except NormalizationError:
-            return 1
-
-    # Wiki entries that neither match a DE record nor carry a reviewed
-    # disposition would silently vanish from the catalog.
-    de_names = {record.unique_name for record in de_records}
-    for wiki in wiki_records:
-        if wiki.internal_name in de_names:
-            continue
-        if disposition_for(None, wiki, overrides) is None:
-            unclassified.append(
-                f"wiki-only {wiki.name!r} ({wiki.internal_name})"
-            )
-
-    if unclassified:
+    except RecordNormalizationError as exc:
         print(
-            f"{len(unclassified)} records have no reviewed disposition:",
+            f"normalization failed for {exc.de_unique_name}: {exc.reason}",
             file=sys.stderr,
         )
-        for entry in unclassified:
+        return 1
+    except UnclassifiedRecordsError as exc:
+        print(
+            f"{len(exc.entries)} records have no reviewed disposition:",
+            file=sys.stderr,
+        )
+        for entry in exc.entries:
             print(f"  {entry}", file=sys.stderr)
         print(
             "catalog rejected, no output written; review them with "
@@ -200,25 +128,26 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 1
-
-    snapshot = build_snapshot(items, sources)
-    violations = validate_snapshot(snapshot)
-    if violations:
-        for violation in violations:
+    except SnapshotValidationError as exc:
+        for violation in exc.violations:
             print(
                 f"validation: {violation.rule.value}: {violation.message}",
                 file=sys.stderr,
             )
         print("catalog rejected, no output written", file=sys.stderr)
         return 1
+    except NormalizationError as exc:
+        print(f"catalog candidate failed: {exc}", file=sys.stderr)
+        return 1
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(serialize(snapshot), encoding="utf-8")
+    args.output.write_text(serialize(candidate.snapshot), encoding="utf-8")
     print(f"wrote {args.output} from {label}")
     print(
-        f"items: {len(items)} ({uncounted_count} uncounted), "
-        f"matched: {len(match.items)}, excluded: {excluded_count}, "
-        f"wiki duplicates dropped: {wiki_duplicates}, "
-        f"identical DE repeats dropped: {len(dedupe.identical_duplicates)}"
+        f"items: {candidate.item_count} ({candidate.uncounted_count} uncounted), "
+        f"matched: {candidate.matched_count}, excluded: {candidate.excluded_count}, "
+        f"wiki duplicates dropped: {candidate.wiki_duplicates_dropped}, "
+        f"identical DE repeats dropped: "
+        f"{candidate.identical_de_duplicates_dropped}"
     )
     return 0
 

@@ -18,6 +18,13 @@ from tenno_ledger.models import (
     RankUnlock,
     SourceReference,
 )
+from tenno_ledger.snapshot import (
+    Snapshot,
+    SnapshotViolation,
+    SourceMetadata,
+    build_snapshot,
+    validate_snapshot,
+)
 
 class NormalizationError(Exception):
     """Base class for normalization failures."""
@@ -583,3 +590,163 @@ def _clean_display_name(name: str) -> str:
     if name.startswith(_ARCHWING_PREFIX):
         return name[len(_ARCHWING_PREFIX):]
     return name
+
+
+class DuplicateDeRecordsError(NormalizationError):
+    """Two DE records share a unique name but disagree on catalog fields."""
+
+    def __init__(self, conflicts: Iterable[tuple[DeRecord, DeRecord]]) -> None:
+        self.conflicts = tuple(conflicts)
+        super().__init__(f"{len(self.conflicts)} duplicate DE record conflicts")
+
+
+class RecordNormalizationError(NormalizationError):
+    """One DE record could not be normalized into a catalog item."""
+
+    def __init__(self, de_unique_name: str, reason: str) -> None:
+        self.de_unique_name = de_unique_name
+        self.reason = reason
+        super().__init__(f"{de_unique_name}: {reason}")
+
+
+class UnclassifiedRecordsError(NormalizationError):
+    """Source records without a reviewed disposition block the build."""
+
+    def __init__(self, entries: Iterable[str]) -> None:
+        self.entries = tuple(entries)
+        super().__init__(
+            f"{len(self.entries)} records have no reviewed disposition"
+        )
+
+
+class SnapshotValidationError(NormalizationError):
+    """The assembled snapshot violates the data contract."""
+
+    def __init__(self, violations: Iterable[SnapshotViolation]) -> None:
+        self.violations = tuple(violations)
+        super().__init__(
+            f"snapshot validation failed with {len(self.violations)} violations"
+        )
+
+
+@dataclass(frozen=True)
+class CatalogCandidate:
+    """A validated catalog snapshot with the counters describing its build."""
+
+    snapshot: Snapshot
+    item_count: int
+    uncounted_count: int
+    matched_count: int
+    excluded_count: int
+    wiki_duplicates_dropped: int
+    identical_de_duplicates_dropped: int
+
+
+def build_catalog_candidate(
+    de_records: Iterable[DeRecord],
+    wiki_records: Iterable[WikiRecord],
+    overrides: Overrides,
+    sources: Iterable[SourceMetadata],
+    *,
+    generated_at: str | None = None,
+) -> CatalogCandidate:
+    """Build and validate one complete catalog candidate.
+
+    This is the single candidate pipeline shared by the bundled catalog
+    build and the explicit catalog refresh in version 0.2: it collapses
+    repeated source records, applies reviewed aliases and dispositions,
+    normalizes every in-scope record, and validates the complete
+    snapshot before returning it.
+
+    The function performs no I/O: callers load the sources and the
+    overrides, then persist the returned snapshot. The build is
+    fail-closed, and each failure raises its own error: duplicate DE
+    identities, a normalization failure on one record, records without
+    a reviewed disposition, and validation violations. A normalization
+    failure is reported before the unclassified check runs.
+    """
+    dedupe = dedupe_de_records(de_records)
+    if dedupe.conflicts:
+        raise DuplicateDeRecordsError(dedupe.conflicts)
+    de_records = dedupe.kept
+    wiki_records = apply_aliases(de_records, wiki_records, overrides.aliases)
+    wiki_records, wiki_duplicates = dedupe_wiki_records(wiki_records)
+    mr_overrides = {
+        override.item_id: override.mastery_requirement
+        for override in overrides.mastery_requirement_overrides
+    }
+    out_of_scope = [record for record in de_records if is_excluded(record) is not None]
+    in_scope = [record for record in de_records if is_excluded(record) is None]
+    # match_records() raises NormalizationError when the sources cannot be
+    # paired at all; that failure is distinct from a per-record one.
+    match = match_records(in_scope, wiki_records)
+
+    items: list[CatalogItem] = []
+    excluded_count = len(out_of_scope)
+    uncounted_count = 0
+    unclassified: list[str] = []
+
+    def build(de: DeRecord, wiki: WikiRecord | None) -> bool:
+        nonlocal uncounted_count
+        try:
+            item = normalize_item(
+                de,
+                wiki,
+                mastery_requirement_overrides=mr_overrides,
+                overrides=overrides,
+            )
+        except ExcludedRecord:
+            return False
+        except NormalizationError as exc:
+            raise RecordNormalizationError(de.unique_name, str(exc)) from exc
+        items.append(item)
+        if not item.is_mastery_counted:
+            uncounted_count += 1
+        return True
+
+    for de in match.unmatched:
+        disposition = disposition_for(de, None, overrides)
+        if isinstance(disposition, ExcludedDisposition):
+            excluded_count += 1
+            continue
+        family = component_family(de, overrides)
+        if family is None or family.mastery_component_marker not in de.unique_name:
+            unclassified.append(f"{de.name} ({de.unique_name})")
+            continue
+        build(de, None)
+
+    for de, wiki in match.items:
+        disposition = disposition_for(de, wiki, overrides)
+        if isinstance(disposition, ExcludedDisposition):
+            excluded_count += 1
+            continue
+        if not build(de, wiki):
+            excluded_count += 1
+
+    # Wiki entries that neither match a DE record nor carry a reviewed
+    # disposition would silently vanish from the catalog.
+    de_names = {record.unique_name for record in de_records}
+    for wiki in wiki_records:
+        if wiki.internal_name in de_names:
+            continue
+        if disposition_for(None, wiki, overrides) is None:
+            unclassified.append(
+                f"wiki-only {wiki.name!r} ({wiki.internal_name})"
+            )
+
+    if unclassified:
+        raise UnclassifiedRecordsError(unclassified)
+
+    snapshot = build_snapshot(items, sources, generated_at=generated_at)
+    violations = validate_snapshot(snapshot)
+    if violations:
+        raise SnapshotValidationError(violations)
+    return CatalogCandidate(
+        snapshot=snapshot,
+        item_count=len(items),
+        uncounted_count=uncounted_count,
+        matched_count=len(match.items),
+        excluded_count=excluded_count,
+        wiki_duplicates_dropped=wiki_duplicates,
+        identical_de_duplicates_dropped=len(dedupe.identical_duplicates),
+    )
