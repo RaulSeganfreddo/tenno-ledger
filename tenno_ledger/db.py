@@ -700,6 +700,42 @@ def hint_catalog_item(row: CatalogOverviewRow) -> CatalogItem | None:
     )
 
 
+# --- Batch progress operations over the UI's catalog rows -------------------
+
+
+def set_owned_for_items(
+    connection: sqlite3.Connection,
+    rows: Iterable[CatalogOverviewRow],
+    owned: bool,
+) -> None:
+    """Set ownership for many catalog rows in one transaction.
+
+    Rows that already have personal progress only change ``owned``; rows
+    without progress get a minimal valid row carrying the usual identity
+    hints. Whether a row already exists is read back from the database
+    rather than taken from the caller's overview snapshot, so a stale
+    snapshot can never reset another personal field. Any failure rolls the
+    whole selection back.
+
+    The operation opens its own transaction: the caller must not have one
+    open. Catalog tables are never touched.
+    """
+    items = list(rows)
+    if not items:
+        return
+    with transaction(connection):
+        for row in items:
+            if get_progress(connection, row.item_id) is None:
+                upsert_progress(
+                    connection,
+                    UserItemProgress(item_id=row.item_id, owned=owned),
+                    policy=overview_policy(row),
+                    catalog_item=hint_catalog_item(row),
+                )
+            else:
+                set_progress_owned(connection, row.item_id, owned)
+
+
 def latest_snapshot(connection: sqlite3.Connection):
     """The most recently applied catalog snapshot row, or None."""
     return connection.execute(

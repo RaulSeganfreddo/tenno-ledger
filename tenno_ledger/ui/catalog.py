@@ -4,6 +4,8 @@ The page shows domain data only; all SQL access and Mastery arithmetic
 happen in the db module behind explicit operations.
 """
 
+import sqlite3
+
 from PySide6.QtCore import (
     QAbstractTableModel,
     QModelIndex,
@@ -17,6 +19,8 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
+    QMessageBox,
+    QPushButton,
     QTableView,
     QVBoxLayout,
     QWidget,
@@ -291,7 +295,7 @@ class CatalogPage(QWidget):
         self._view = QTableView()
         self._view.setModel(self._proxy)
         self._view.setSelectionBehavior(QTableView.SelectionBehavior.SelectRows)
-        self._view.setSelectionMode(QTableView.SelectionMode.SingleSelection)
+        self._view.setSelectionMode(QTableView.SelectionMode.ExtendedSelection)
         self._view.setSortingEnabled(True)
         self._view.setAlternatingRowColors(True)
         self._view.verticalHeader().setVisible(False)
@@ -303,6 +307,12 @@ class CatalogPage(QWidget):
         )
         self._view.sortByColumn(COL_NAME, Qt.SortOrder.AscendingOrder)
         self._view.doubleClicked.connect(self._open_item)
+
+        self._set_owned_button = QPushButton("Set selected as owned")
+        self._set_unowned_button = QPushButton("Set selected as not owned")
+        self._selection_label = QLabel()
+        self._set_owned_button.setEnabled(False)
+        self._set_unowned_button.setEnabled(False)
 
         toolbar = QWidget()
         layout = QHBoxLayout(toolbar)
@@ -317,9 +327,18 @@ class CatalogPage(QWidget):
         layout.addWidget(QLabel("Ignored"))
         layout.addWidget(self._ignored)
 
+        actions = QWidget()
+        actions_layout = QHBoxLayout(actions)
+        actions_layout.setContentsMargins(0, 0, 0, 0)
+        actions_layout.addWidget(self._set_owned_button)
+        actions_layout.addWidget(self._set_unowned_button)
+        actions_layout.addWidget(self._selection_label)
+        actions_layout.addStretch(1)
+
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 8, 8, 8)
         layout.addWidget(toolbar)
+        layout.addWidget(actions)
         layout.addWidget(self._view)
 
         self._search.textChanged.connect(self._proxy.set_search)
@@ -330,6 +349,17 @@ class CatalogPage(QWidget):
         self._model.modelReset.connect(self._reload_categories)
         self._reload_categories()
         self._ignored_changed()
+        self._set_owned_button.clicked.connect(self._set_selected_owned)
+        self._set_unowned_button.clicked.connect(self._set_selected_not_owned)
+        self._view.selectionModel().selectionChanged.connect(
+            self._selection_changed
+        )
+        # A reset (refresh, search, or filter change) clears the selection
+        # without emitting selectionChanged, so the bulk actions have to
+        # re-read the selection here or they would stay enabled with a
+        # stale count while nothing is selected.
+        self._proxy.modelReset.connect(self._selection_changed)
+        self._selection_changed()
 
     def refresh(self) -> None:
         self._model.refresh()
@@ -342,6 +372,65 @@ class CatalogPage(QWidget):
             source_row = self._proxy.mapToSource(proxy_index).row()
             ids.append(self._model.overview_row(source_row).item_id)
         return ids
+
+    def selected_item_ids(self) -> list[str]:
+        """Canonical item ids for the selected rows, in catalog order (test hook)."""
+        return [
+            self._model.overview_row(row).item_id
+            for row in self._selected_source_rows()
+        ]
+
+    def _selected_source_rows(self) -> list[int]:
+        """Source-model rows behind the current selection, in catalog order."""
+        selection = self._view.selectionModel()
+        if selection is None:
+            return []
+        return sorted(
+            self._proxy.mapToSource(index).row()
+            for index in selection.selectedRows()
+        )
+
+    def _selection_changed(self) -> None:
+        selected = len(self._selected_source_rows())
+        self._selection_label.setText(
+            "No selection" if selected == 0 else f"{selected} selected"
+        )
+        enabled = selected > 0
+        self._set_owned_button.setEnabled(enabled)
+        self._set_unowned_button.setEnabled(enabled)
+
+    def _set_selected_owned(self) -> None:
+        self._apply_owned(True)
+
+    def _set_selected_not_owned(self) -> None:
+        self._apply_owned(False)
+
+    def _apply_owned(self, owned: bool) -> None:
+        """Apply one ownership value to the selected rows atomically.
+
+        A failed write is reported and the table is refreshed in both
+        cases: the db operation rolls the whole selection back, so the
+        refresh always shows committed state.
+        """
+        rows = [
+            self._model.overview_row(row) for row in self._selected_source_rows()
+        ]
+        if not rows:
+            return
+        try:
+            database.set_owned_for_items(self._connection, rows, owned)
+        except (
+            database.DatabaseError,
+            database.ProgressValidationError,
+            sqlite3.Error,
+        ) as exc:
+            QMessageBox.critical(
+                self,
+                "Ownership not changed",
+                "The selected items were not changed.\n\n"
+                f"{exc}",
+            )
+        self.refresh()
 
     def _reload_categories(self) -> None:
         previous = self._category.currentData()
