@@ -30,7 +30,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QSize, Qt  # noqa: E402
-from PySide6.QtGui import QImage, QImageReader  # noqa: E402
+from PySide6.QtGui import QImage, QImageReader, QImageWriter  # noqa: E402
 
 from tenno_ledger.data.fetch import (  # noqa: E402
     FetchError,
@@ -58,6 +58,11 @@ WORKERS = 4
 
 class ImageError(Exception):
     """A downloaded file is not a usable item image."""
+
+
+def supports_webp() -> bool:
+    """Whether Qt can write WebP; some distributions package it separately."""
+    return QByteArray(b"webp") in QImageWriter.supportedImageFormats()
 
 
 def item_textures(catalog: dict, textures: dict[str, str]) -> dict[str, str]:
@@ -190,8 +195,22 @@ def main(argv: list[str] | None = None) -> int:
         "--force", action="store_true", help="download every image again"
     )
     args = parser.parse_args(sys.argv[1:] if argv is None else argv)
+    if not supports_webp():
+        print(
+            "Qt cannot write WebP images: install the Qt image formats plugin "
+            "(qt6-imageformats on Arch Linux)",
+            file=sys.stderr,
+        )
+        return 1
     try:
         catalog = json.loads(args.catalog.read_text(encoding="utf-8"))
+    except OSError as exc:
+        print(
+            f"cannot read the catalog ({exc}); run tools/build_catalog.py first",
+            file=sys.stderr,
+        )
+        return 1
+    try:
         return build_pack(catalog, args.output, force=args.force)
     except FetchError as exc:
         print(f"image fetch failed: {exc}", file=sys.stderr)

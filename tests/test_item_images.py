@@ -158,6 +158,18 @@ def test_pack_round_trip_and_second_run_downloads_nothing(
     assert [url for url, _ in network.calls if "/Icons/" in url] == []
 
 
+def test_missing_requirements_stop_before_any_request(
+    network, monkeypatch, tmp_path, capsys
+) -> None:
+    arguments = ["--catalog", str(tmp_path / "absent.json"), "--output", str(tmp_path)]
+    assert fetch_images.main(arguments) == 1
+    assert "run tools/build_catalog.py first" in capsys.readouterr().err
+    monkeypatch.setattr(fetch_images, "supports_webp", lambda: False)
+    assert fetch_images.main(arguments) == 1
+    assert "qt6-imageformats" in capsys.readouterr().err
+    assert network.calls == []
+
+
 def test_changed_image_replaces_the_old_file(qtbot, network, tmp_path) -> None:
     pack = tmp_path / "pack"
     fetch_images.build_pack(CATALOG, pack)
