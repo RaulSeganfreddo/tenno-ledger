@@ -6,7 +6,7 @@ Arch Linux, keeps player progress on the local machine, and does not
 require a Warframe account integration or an online backend.
 
 Version 0.1 ships a complete offline tracker: the bundled catalog covers
-849 equipment records built from the Digital Extremes Public Export and the
+864 equipment records built from the Digital Extremes Public Export and the
 Warframe Wiki, personal progress lives in a local SQLite database with
 migrations, backups, and JSON export/restore. The application makes no
 network requests at runtime.

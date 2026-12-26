@@ -58,6 +58,12 @@
       "credit_gate": "none",
       "reason": "Sirocco is granted pre-Gilded by The New War, so it earns Mastery without a gilding step.",
       "evidence": "https://wiki.warframe.com/w/Sirocco"
+    },
+    {
+      "de_external_id": "/Lotus/Powersuits/Brysko/Hound/BryskoHoundSuit",
+      "credit_gate": "none",
+      "reason": "Laika belongs to Brysko's kit, like Venari to Khora's: the Public Export lists her under Brysko's exalted equipment, and she is not built from a Hound Model, so there is nothing to gild.",
+      "evidence": "https://wiki.warframe.com/w/Companion"
     }
   ],
   "reviewed_items": [

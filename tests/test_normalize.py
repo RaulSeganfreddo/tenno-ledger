@@ -183,6 +183,40 @@ def test_k_drive_board_is_a_de_only_item() -> None:
     assert item.mastery_policy.max_rank == 30
 
 
+@pytest.mark.parametrize(
+    ("unique_name", "gate"),
+    [
+        ("/Lotus/Powersuits/Brysko/Hound/BryskoHoundSuit", CreditGate.NONE),
+        ("/Lotus/Powersuits/Other/Hound/OtherHoundSuit", CreditGate.GILDED),
+    ],
+)
+def test_only_the_hound_of_a_warframe_kit_needs_no_gilding(unique_name, gate) -> None:
+    """Laika comes with Brysko; other Hounds are built and must be gilded."""
+    de = parse_record(
+        {
+            "uniqueName": unique_name,
+            "name": "Laika",
+            "productCategory": "SpecialItems",
+        }
+    )
+    wiki = WikiRecord(
+        internal_name=unique_name,
+        name="Laika",
+        link="Laika",
+        family=None,
+        class_=None,
+        slot=None,
+        type="Hound",
+        mastery=0,
+        max_rank=None,
+    )
+    item = normalize_item(de, wiki, overrides=load_reviewed_overrides())
+    assert item.category == "companion"
+    assert item.is_mastery_counted is True
+    assert item.mastery_policy.points_per_rank == 200
+    assert item.mastery_policy.credit_gate is gate
+
+
 def test_odonata_display_name_cleaned() -> None:
     item = normalize("archwing_odonata")
     assert item.category == "archwing"
