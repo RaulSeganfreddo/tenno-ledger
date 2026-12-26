@@ -16,7 +16,7 @@ These files are the offline test input for the normalization pipeline.
 
 ## Rights
 
-The MIT license of this repository does not cover these files:
+The license of this repository does not cover these files:
 
 - The Public Export records are game data that belongs to Digital Extremes.
 - The `wiki_*.json` extracts come from the

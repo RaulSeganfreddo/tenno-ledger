@@ -41,7 +41,7 @@ DEFAULT_CACHE_DIR = PROJECT_ROOT / "build" / "sources"
 
 # Kept in step with tenno_ledger.config.APP_VERSION; importing config
 # would pull PySide6 into this command-line tool.
-APP_VERSION = "0.2.0"
+APP_VERSION = "0.2.1"
 # Where a server operator can reach the project about these requests.
 CONTACT = "+https://github.com/RaulSeganfreddo/tenno-ledger"
 USER_AGENT = f"TennoLedger/{APP_VERSION} ({CONTACT})"

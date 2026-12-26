@@ -56,7 +56,7 @@ python -m tenno_ledger
 
 The catalog contains item names and descriptions written by Digital Extremes,
 and data from the Warframe Wiki, which is licensed under
-[CC BY-NC-SA 3.0](https://creativecommons.org/licenses/by-nc-sa/3.0/). The MIT
+[CC BY-NC-SA 3.0](https://creativecommons.org/licenses/by-nc-sa/3.0/). The
 license of this project cannot cover either of them, so your copy is built on
 your computer from the original sources. The same goes for the item images.
 
@@ -144,8 +144,13 @@ Exceptions to the general rules are kept in
 
 ## License and credits
 
-The code is released under the [MIT license](LICENSE). The license does not
-cover:
+Copyright (C) 2026 Raul Seganfreddo
+
+The code is released under the [GNU General Public License](LICENSE), version 3
+or, at your option, any later version (`GPL-3.0-or-later`). It comes without any
+warranty. Releases up to `v0.2.0` were published under the MIT license.
+
+The license does not cover:
 
 - **Game content.** Warframe, its item names, descriptions, and images belong to
   Digital Extremes. This includes the artwork in the screenshots and the game
