@@ -1,35 +1,74 @@
 # Tenno Ledger
 
-Tenno Ledger is a personal, local-first desktop application for tracking
-Mastery-bearing equipment in Warframe. It is designed for personal use on
-Arch Linux, keeps player progress on the local machine, and does not
-require a Warframe account integration or an online backend.
+An offline desktop tracker for Warframe Mastery. It shows which Warframes,
+weapons, and companions you have mastered, which ones are left, and which are
+closest to done. Your progress stays on your computer.
 
-Version 0.1 ships a complete offline tracker: the bundled catalog covers
-864 equipment records built from the Digital Extremes Public Export and the
-Warframe Wiki, personal progress lives in a local SQLite database with
-migrations, backups, and JSON export/restore. The application makes no
-network requests at runtime.
+![Dashboard with total Mastery, progress per category, and the items closest to being mastered](screenshots/dashboard.png)
 
-The catalog build is fail-closed: every source record must either become a
-catalog item or carry a reviewed disposition with evidence. Known v0.1
-coverage gaps (Grimoire, Mandonel) are declared in the data contract
-rather than guessed.
+![Warframes shown as a grid of cards, with the selected item open in the side panel](screenshots/catalog.png)
 
-## Product direction
+*The progress in these screenshots is made up.*
 
-Version 0.1:
+- Covers every kind of equipment that gives Mastery, including rank-40 weapons,
+  modular equipment, and the Plexus: 827 items as of December 2026.
+- Imports your ranks from a saved copy of your Warframe profile.
+- Edits can be undone until you close the application. Progress can be exported
+  and restored as JSON.
+- Never connects to the internet while it runs. Only the setup tools below do.
 
-- starts offline from a bundled, normalized catalog snapshot;
-- tracks all Mastery-bearing equipment, including rank-40 and modular equipment;
-- stores the highest rank that actually awarded Mastery;
-- shows Mastery earned and remaining within the tracked equipment catalog;
-- preserves personal progress across catalog and schema changes;
-- exports and restores personal progress as JSON.
+Tenno Ledger is an unofficial fan project, not affiliated with or endorsed by
+Digital Extremes.
 
-It does not claim to know total account Mastery, distance to the next
-Mastery Rank, or whether an item is currently obtainable. Those features
-require non-item Mastery sources and belong to later releases.
+## Install
+
+It is developed and tested on Arch Linux. Other systems with Python 3.14 and
+PySide6 may work, but are untested.
+
+```bash
+sudo pacman -S --needed python pyside6 qt6-imageformats python-requests git
+git clone https://github.com/RaulSeganfreddo/tenno-ledger.git
+cd tenno-ledger
+```
+
+Build the item catalog. This downloads the current game data and takes a few
+seconds:
+
+```bash
+python tools/fetch_sources.py
+python tools/build_catalog.py --sources build/sources
+```
+
+Download the item images. This is optional and takes about 43 MB; without them
+the application shows placeholders:
+
+```bash
+python tools/fetch_images.py
+```
+
+Then start it:
+
+```bash
+python -m tenno_ledger
+```
+
+### Why the catalog is not included
+
+The catalog contains item names and descriptions written by Digital Extremes,
+and data from the Warframe Wiki, which is licensed under
+[CC BY-NC-SA 3.0](https://creativecommons.org/licenses/by-nc-sa/3.0/). The MIT
+license of this project cannot cover either of them, so your copy is built on
+your computer from the original sources. The same goes for the item images.
+
+### Update the catalog
+
+When the game adds new equipment, run `git pull` and repeat the commands above.
+Updating never changes your saved progress.
+
+The build stops if the game data contains something the rules do not recognize,
+instead of guessing how much Mastery it gives. An installed catalog keeps
+working, but a first installation has to wait until this repository gets a rule
+for the new item. If it happens to you, please open an issue with the error.
 
 ## Using the interface
 
@@ -73,72 +112,48 @@ it, and delete it when you no longer need it.
 To undo an import, close the application and replace `data.db` with the backup
 shown after the import. Settings lists both folders.
 
-## Catalog development workflow
+## Limits
 
-The catalog is produced by developer tooling that is never part of the
-application runtime:
+- It counts equipment only. Star Chart missions, Junctions, and Intrinsics also
+  give Mastery, so the total is not your account Mastery and does not tell you
+  how far the next Mastery Rank is.
+- It does not know whether an item can currently be obtained.
+- The Mandonel is missing, because the Wiki data does not link it to the game
+  data yet.
 
-```bash
-python tools/fetch_sources.py                     # retrieve into build/sources
-python tools/catalog_report.py --json build/catalog-report.json
-python tools/build_catalog.py --sources build/sources
-```
+## Development
 
-`fetch_sources.py` and `fetch_images.py` are the only components that contact
-live services;
-`catalog_report.py` reports every record that would be discarded;
-`build_catalog.py` validates the complete candidate before replacing the
-bundled snapshot. `--fixtures` builds the small demo catalog used by the
-offline tests. Normal `pytest` runs never contact the network.
-
-Item images are optional. The application shows a placeholder until this tool
-downloads the official ones (about 43 MB, stored as about 8 MB):
+The application uses Python, PySide6 (Qt Widgets), and SQLite; Requests is used
+only by the tools. To run the tests:
 
 ```bash
-python tools/fetch_images.py
+sudo pacman -S --needed python-pytest python-pytest-qt
+python -m pytest
 ```
 
-The images are game artwork that belongs to Digital Extremes. They are written to
-`tenno_ledger/resources/item-images/`, which git ignores.
+The tests never use the network. Two of them check the full catalog and are
+skipped until you build it.
 
-## Planned stack
+| Tool | What it does |
+|---|---|
+| `tools/fetch_sources.py` | Downloads the Public Export and Wiki data into `build/sources` |
+| `tools/catalog_report.py` | Lists every source record that would be left out, and why |
+| `tools/build_catalog.py` | Checks the complete catalog, then replaces the installed file |
+| `tools/fetch_images.py` | Downloads the official item images |
 
-- Python 3.14 or newer
-- PySide6 / Qt 6
-- Python's `sqlite3` module and SQLite
-- Requests for the catalog builder
+Exceptions to the general rules are kept in
+`tenno_ledger/resources/catalog-overrides.json`, each with a reason and a source.
 
-The planned entry point is:
+## License and credits
 
-```bash
-python -m tenno_ledger
-```
+The code is released under the [MIT license](LICENSE). The license does not
+cover:
 
-## Arch Linux development environment
-
-Install the runtime and development tools from the official repositories. The corresponding package pages are [python](https://archlinux.org/packages/core/x86_64/python/), [pyside6](https://archlinux.org/packages/extra/x86_64/pyside6/), [python-requests](https://archlinux.org/packages/extra/any/python-requests/), [python-pytest](https://archlinux.org/packages/extra/any/python-pytest/), and [python-pytest-qt](https://archlinux.org/packages/extra/any/python-pytest-qt/).
-
-```bash
-sudo pacman -S --needed \
-  python \
-  pyside6 \
-  python-requests \
-  python-pytest \
-  python-pytest-qt \
-  python-typing-extensions \
-  git
-```
-
-The `sqlite` command-line client is optional and is only useful for manual database inspection.
-
-Verify the planned runtime imports with:
-
-```bash
-python -c "import PySide6, requests, sqlite3, lzma; print('OK')"
-```
-
-## Data and privacy
-
-Personal progress remains in the local SQLite database and is never sent to catalog sources. The application performs no runtime network requests. The development catalog builder retrieves public game and Wiki data to produce the bundled snapshot.
-
-Tenno Ledger is an unofficial personal project and is not affiliated with or endorsed by Digital Extremes. Warframe names, game data, and assets belong to their respective owners. Source provenance and attribution must remain attached to generated catalog data, even while public distribution is out of scope.
+- **Game content.** Warframe, its item names, descriptions, and images belong to
+  Digital Extremes. This includes the artwork in the screenshots and the game
+  records in `tests/fixtures/raw`. The project is free and non-commercial, as
+  the [Warframe content policy](https://www.warframe.com/en/contentpolicy) asks.
+- **Wiki data.** Item categories and Mastery data come from the
+  [Warframe Wiki](https://wiki.warframe.com) and its contributors, under
+  [CC BY-NC-SA 3.0](https://creativecommons.org/licenses/by-nc-sa/3.0/). This
+  includes the `wiki_*.json` samples in `tests/fixtures/raw`.

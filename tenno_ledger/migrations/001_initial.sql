@@ -1,5 +1,4 @@
 -- Tenno Ledger schema v0.1.
--- See docs/data-contract.md, section "SQLite schema contract".
 -- Catalog installation and refresh may never delete or rewrite rows in
 -- user_item_progress; that table deliberately has no foreign key to
 -- catalog_items.

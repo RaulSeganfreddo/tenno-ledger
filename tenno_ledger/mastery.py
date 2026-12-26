@@ -10,8 +10,7 @@ RULE_FORMA_UNLOCK_CAP = "forma_unlock_cap"
 RULE_UNCOUNTED_ITEM_CREDITED = "uncounted_item_credited"
 
 # Reviewed: total affinity for rank N is this factor times N squared, keyed
-# by the Mastery points the item awards per rank. Evidence is recorded in
-# docs/data-contract.md, "Warframe profile import".
+# by the Mastery points the item awards per rank.
 AFFINITY_PER_RANK_SQUARED = {100: 500, 200: 1000}
 
 

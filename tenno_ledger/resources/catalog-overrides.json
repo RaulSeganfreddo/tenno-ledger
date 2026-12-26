@@ -188,7 +188,7 @@
     },
     {
       "de_external_id": "/Lotus/Weapons/Tenno/Grimoire/TnDoppelgangerGrimoire",
-      "reason": "Coverage gap: the Wiki describes the Grimoire with InternalName /Lotus/Weapons/Tenno/Grimoire/TnGrimoire, while the Public Export only ships the TnDoppelgangerGrimoire asset. The two assets are not proven to be the same item, so the record is excluded rather than guessed into the catalog.",
+      "reason": "The Grimoire is in the catalog as /Lotus/Weapons/Tenno/Grimoire/TnGrimoire, the record the Wiki describes. This second record has the same name, another slot, and no Wiki entry, so it is excluded rather than counted twice.",
       "evidence": "https://wiki.warframe.com/w/Grimoire"
     },
     {

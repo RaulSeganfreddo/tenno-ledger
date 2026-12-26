@@ -2,7 +2,7 @@
 
 Two input modes:
 
-- ``--fixtures`` (default) builds from the small checked-in source
+- ``--fixtures`` builds from the small checked-in source
   fixtures; this is the mode used while developing the pipeline and by
   the repository's offline tests.
 - ``--sources DIR`` builds from a developer source cache created by
@@ -10,8 +10,7 @@ Two input modes:
   catalog.
 
 The candidate itself is built by
-``tenno_ledger.data.normalize.build_catalog_candidate``, the same
-pipeline the application's catalog refresh will use. This tool only loads
+``tenno_ledger.data.normalize.build_catalog_candidate``. This tool only loads
 the inputs, reports failures on stderr, and writes the validated
 snapshot. It exits non-zero without replacing its last valid output
 when normalization or validation fails.

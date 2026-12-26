@@ -1,8 +1,7 @@
 """Retrieve catalog sources into the developer source cache.
 
-Developer command-line front end for ``tenno_ledger.data.fetch``, the
-same retrieval module the application's explicit catalog refresh uses.
-It downloads the Digital Extremes Public Export manifests and the
+Command-line front end for ``tenno_ledger.data.fetch``. The application
+itself never runs it and never uses the network. It downloads the Digital Extremes Public Export manifests and the
 Warframe Wiki data modules into ``build/sources`` together with their
 revisions and digests. Normal test runs never call it; tests use the
 checked-in fixtures instead.
@@ -42,11 +41,10 @@ DEFAULT_CACHE_DIR = PROJECT_ROOT / "build" / "sources"
 
 # Kept in step with tenno_ledger.config.APP_VERSION; importing config
 # would pull PySide6 into this command-line tool.
-APP_VERSION = "0.1.0"
-# Development placeholder for the User-Agent contact the architecture
-# requires; no configured contact exists yet.
-DEVELOPMENT_CONTACT = "development contact not configured"
-USER_AGENT = f"TennoLedger/{APP_VERSION} ({DEVELOPMENT_CONTACT})"
+APP_VERSION = "0.2.0"
+# Where a server operator can reach the project about these requests.
+CONTACT = "+https://github.com/RaulSeganfreddo/tenno-ledger"
+USER_AGENT = f"TennoLedger/{APP_VERSION} ({CONTACT})"
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:

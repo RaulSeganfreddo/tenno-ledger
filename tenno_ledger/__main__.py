@@ -1,5 +1,3 @@
-import sys
-
 from tenno_ledger.app import main
 
 if __name__ == "__main__":

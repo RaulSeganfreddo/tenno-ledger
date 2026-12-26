@@ -1,10 +1,10 @@
 """Application bootstrap and entry point.
 
-Startup order follows docs/architecture.md: resolve and create the data
-directory, open the database, back up and apply pending migrations, and
-install the bundled catalog. If the bundled catalog is invalid and no
-valid catalog was ever installed, startup stops at a recoverable error
-screen instead of creating a partial catalog.
+Startup order: resolve and create the data directory, open the database,
+back up and apply pending migrations, and install the bundled catalog. If
+the bundled catalog is invalid and no valid catalog was ever installed,
+startup stops at a recoverable error screen instead of creating a partial
+catalog.
 """
 
 import argparse

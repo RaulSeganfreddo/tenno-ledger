@@ -1,6 +1,6 @@
 # Raw data-source fixtures
 
-Small slices of the two Phase 1 data sources, retrieved on 2026-08-26:
+Small slices of the two data sources, retrieved on 2026-08-26:
 
 - `weapon_*.json`, `warframe_*.json`, `archwing_*.json`, `necramech_*.json`,
   `companion_*.json`, `part_*.json`, `sentinel_weapon_*.json`,
@@ -13,6 +13,17 @@ Small slices of the two Phase 1 data sources, retrieved on 2026-08-26:
   `flat_field_names` list records every scalar field the source entry had.
 
 These files are the offline test input for the normalization pipeline.
+
+## Rights
+
+The MIT license of this repository does not cover these files:
+
+- The Public Export records are game data that belongs to Digital Extremes.
+- The `wiki_*.json` extracts come from the
+  [Warframe Wiki](https://wiki.warframe.com) and its contributors, under
+  [CC BY-NC-SA 3.0](https://creativecommons.org/licenses/by-nc-sa/3.0/). Each
+  file names its source page and revision, and was changed only as described
+  above.
 
 ## Source retrieval
 
@@ -176,9 +187,9 @@ modules were retrieved through `tools/fetch_sources.py` and reviewed with
   (`reviewed_items`). The Grimoire and Mandonel asset mismatches remain declared
   coverage gaps.
 
-The earlier open questions are kept below as the historical spike record.
+The earlier open questions are kept below as a record of the first research.
 
-## Open questions from the original spike
+## Open questions from the first research
 
 - points-per-rank values per family (100 vs 200) and the gilding credit gate:
   no structured source found; needs reviewed constants with evidence

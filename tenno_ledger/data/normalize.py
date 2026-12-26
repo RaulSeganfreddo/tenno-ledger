@@ -647,7 +647,7 @@ class UnclassifiedRecordsError(NormalizationError):
 
 
 class SnapshotValidationError(NormalizationError):
-    """The assembled snapshot violates the data contract."""
+    """The assembled snapshot breaks a validation rule."""
 
     def __init__(self, violations: Iterable[SnapshotViolation]) -> None:
         self.violations = tuple(violations)
@@ -680,8 +680,7 @@ def build_catalog_candidate(
 ) -> CatalogCandidate:
     """Build and validate one complete catalog candidate.
 
-    This is the single candidate pipeline shared by the bundled catalog
-    build and any future in-application refresh: it collapses
+    This is the single pipeline that builds a catalog: it collapses
     repeated source records, applies reviewed aliases and dispositions,
     normalizes every in-scope record, and validates the complete
     snapshot before returning it.

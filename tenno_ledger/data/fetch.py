@@ -1,9 +1,8 @@
 """Retrieve catalog sources into the source cache.
 
-The developer tool ``tools/fetch_sources.py`` and any future
-in-application refresh share this module, so both retrieve the
-Digital Extremes Public Export manifests and the Warframe Wiki data
-modules through exactly the same HTTP policy. It is the only module of
+Only the command-line tools in ``tools/`` use this module, to retrieve
+the Digital Extremes Public Export manifests, the Warframe Wiki data
+modules, and the item images. The application never imports it. It is the only module of
 the package allowed to import ``requests``; ``public_export.py`` and
 ``wiki.py`` stay pure parsers.
 

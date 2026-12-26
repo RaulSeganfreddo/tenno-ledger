@@ -1,7 +1,6 @@
 """Application identity, XDG paths, and logging setup.
 
-Path resolution follows docs/architecture.md: application identity is
-`tenno-ledger`, data lives under the Qt application data directory, and
+The application identity is `tenno-ledger`, data lives under the Qt application data directory, and
 logs live under the XDG state directory with UTC timestamps.
 """
 
@@ -14,7 +13,7 @@ from PySide6.QtCore import QCoreApplication, QStandardPaths
 
 APP_DISPLAY_NAME = "Tenno Ledger"
 APP_NAME = "tenno-ledger"
-APP_VERSION = "0.1.0"
+APP_VERSION = "0.2.0"
 
 _LOGGING_CONFIGURED = False
 
