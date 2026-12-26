@@ -172,8 +172,9 @@ modules were retrieved through `tools/fetch_sources.py` and reviewed with
   Predasites, and Vulpaphylas award 200 per rank and must be gilded.
 - MR requirements for Warframes, Archwings, Necramechs, and Companions still
   have no structured source; they are reported as unknown rather than guessed.
-- The Plexus is absent from both sources and is a declared v0.1 coverage gap,
-  together with the Grimoire and Mandonel asset mismatches.
+- The Plexus is absent from both sources and is supplied by a reviewed override
+  (`reviewed_items`). The Grimoire and Mandonel asset mismatches remain declared
+  coverage gaps.
 
 The earlier open questions are kept below as the historical spike record.
 

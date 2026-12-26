@@ -145,6 +145,7 @@ def main(argv: list[str] | None = None) -> int:
     print(
         f"items: {candidate.item_count} ({candidate.uncounted_count} uncounted), "
         f"matched: {candidate.matched_count}, excluded: {candidate.excluded_count}, "
+        f"reviewed items: {candidate.reviewed_item_count}, "
         f"wiki duplicates dropped: {candidate.wiki_duplicates_dropped}, "
         f"identical DE repeats dropped: "
         f"{candidate.identical_de_duplicates_dropped}"

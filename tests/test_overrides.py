@@ -43,6 +43,8 @@ def test_load_overrides_real_file() -> None:
         assert entry.evidence, f"{entry.name} needs evidence"
     for entry in overrides.excluded_wiki_classes:
         assert entry.reason and entry.evidence
+    for entry in overrides.reviewed_items:
+        assert entry.reason and entry.evidence
 
 
 def test_component_family_rules_are_ordered_and_specific() -> None:

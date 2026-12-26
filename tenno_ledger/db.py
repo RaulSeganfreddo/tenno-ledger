@@ -2,7 +2,7 @@ import re
 import sqlite3
 from collections.abc import Iterable
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -441,6 +441,19 @@ class CatalogOverviewRow:
     mastered: bool | None
 
 
+_OVERVIEW_PROJECTION = """
+    SELECT
+        COALESCE(c.id, p.item_id) AS item_id,
+        c.name, c.category, c.mastery_kind, c.max_rank,
+        c.points_per_rank, c.credit_gate, c.rank_unlock,
+        c.is_mastery_counted, c.is_modular, c.mastery_requirement,
+        c.is_active,
+        p.highest_credited_rank, p.owned, p.crafted, p.gilded,
+        p.forma_count, p.priority, p.ignored, p.notes,
+        p.last_known_name, p.last_known_category, p.updated_at
+"""
+
+
 def catalog_overview(connection: sqlite3.Connection) -> list[CatalogOverviewRow]:
     """Rows for the Catalog page.
 
@@ -448,26 +461,15 @@ def catalog_overview(connection: sqlite3.Connection) -> list[CatalogOverviewRow]
     inactive catalog item that still has progress, and every progress
     record whose catalog identity is missing entirely (unresolved).
     """
-    projection = """
-        SELECT
-            COALESCE(c.id, p.item_id) AS item_id,
-            c.name, c.category, c.mastery_kind, c.max_rank,
-            c.points_per_rank, c.credit_gate, c.rank_unlock,
-            c.is_mastery_counted, c.is_modular, c.mastery_requirement,
-            c.is_active,
-            p.highest_credited_rank, p.owned, p.crafted, p.gilded,
-            p.forma_count, p.priority, p.ignored, p.notes,
-            p.last_known_name, p.last_known_category, p.updated_at
-    """
     rows = connection.execute(
-        projection
+        _OVERVIEW_PROJECTION
         + """
         FROM catalog_items AS c
         LEFT JOIN user_item_progress AS p ON p.item_id = c.id
         WHERE c.is_active = 1
         UNION ALL
         """
-        + projection
+        + _OVERVIEW_PROJECTION
         + """
         FROM user_item_progress AS p
         LEFT JOIN catalog_items AS c ON c.id = p.item_id
@@ -489,6 +491,28 @@ def get_catalog_overview(
         if row.item_id == item_id:
             return row
     return None
+
+
+def overview_by_external_id(
+    connection: sqlite3.Connection, source: str
+) -> dict[str, CatalogOverviewRow]:
+    """Overview rows keyed by one source's external identifier.
+
+    Unlike catalog_overview(), inactive catalog items are included even
+    without progress: their identity and policy are still known.
+    """
+    rows = connection.execute(
+        _OVERVIEW_PROJECTION
+        + """
+        , e.external_id
+        FROM catalog_external_ids AS e
+        JOIN catalog_items AS c ON c.id = e.item_id
+        LEFT JOIN user_item_progress AS p ON p.item_id = c.id
+        WHERE e.source = ?
+        """,
+        (source,),
+    ).fetchall()
+    return {row["external_id"]: _overview_from_row(row) for row in rows}
 
 
 def _overview_from_row(row: sqlite3.Row) -> CatalogOverviewRow:
@@ -734,6 +758,40 @@ def set_owned_for_items(
                 )
             else:
                 set_progress_owned(connection, row.item_id, owned)
+
+
+def raise_credited_rank(
+    connection: sqlite3.Connection,
+    row: CatalogOverviewRow,
+    *,
+    rank: int,
+    forma_count: int,
+    gilded: bool,
+) -> bool:
+    """Raise one item's credited rank; return whether a row was written.
+
+    The operation only ever adds: a stored rank that is equal or higher
+    leaves the row untouched, Forma and gilding are never reduced, and
+    every other personal field keeps the value read back from the
+    database. The caller owns the transaction and the backup.
+    """
+    current = get_progress(connection, row.item_id)
+    if current is None:
+        current = UserItemProgress(item_id=row.item_id)
+    if rank <= current.highest_credited_rank:
+        return False
+    upsert_progress(
+        connection,
+        replace(
+            current,
+            highest_credited_rank=rank,
+            forma_count=max(current.forma_count, forma_count),
+            gilded=current.gilded or gilded,
+        ),
+        policy=overview_policy(row),
+        catalog_item=hint_catalog_item(row),
+    )
+    return True
 
 
 def latest_snapshot(connection: sqlite3.Connection):

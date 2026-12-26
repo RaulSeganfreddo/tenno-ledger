@@ -6,6 +6,7 @@ from tenno_ledger.data.overrides import (
     Alias,
     ComponentFamily,
     Overrides,
+    ReviewedItem,
 )
 from tenno_ledger.data.public_export import DeRecord
 from tenno_ledger.data.wiki import WikiRecord
@@ -472,6 +473,32 @@ def normalize_item(
     )
 
 
+def reviewed_catalog_item(entry: ReviewedItem) -> CatalogItem:
+    """A catalog item whose every field comes from a reviewed override."""
+    reference = SourceReference("reviewed", f"item:de:{entry.de_external_id}")
+    return CatalogItem(
+        id=f"de:{entry.de_external_id}",
+        name=entry.name,
+        category=entry.category,
+        mastery_policy=MasteryPolicy(
+            kind=MasteryKind.PER_RANK,
+            max_rank=entry.max_rank,
+            points_per_rank=entry.points_per_rank,
+            credit_gate=CreditGate(entry.credit_gate),
+            rank_unlock=_resolve_rank_unlock(entry.max_rank, entry.category),
+        ),
+        is_mastery_counted=True,
+        is_modular=False,
+        wiki_page=entry.wiki_page,
+        external_ids=(ExternalId("de", entry.de_external_id, entry.name),),
+        provenance={
+            "name": reference,
+            "category": reference,
+            "mastery_policy": reference,
+        },
+    )
+
+
 def derive_category(de: DeRecord, wiki: WikiRecord | None) -> tuple[str, str | None]:
     """Derive category from Wiki, falling back to DE."""
     if wiki is not None:  # wiki wins, but if it doesn't have a category, fall back to DE
@@ -638,6 +665,7 @@ class CatalogCandidate:
     uncounted_count: int
     matched_count: int
     excluded_count: int
+    reviewed_item_count: int
     wiki_duplicates_dropped: int
     identical_de_duplicates_dropped: int
 
@@ -653,7 +681,7 @@ def build_catalog_candidate(
     """Build and validate one complete catalog candidate.
 
     This is the single candidate pipeline shared by the bundled catalog
-    build and the explicit catalog refresh in version 0.2: it collapses
+    build and any future in-application refresh: it collapses
     repeated source records, applies reviewed aliases and dispositions,
     normalizes every in-scope record, and validates the complete
     snapshot before returning it.
@@ -737,6 +765,15 @@ def build_catalog_candidate(
     if unclassified:
         raise UnclassifiedRecordsError(unclassified)
 
+    source_names = de_names | {record.internal_name for record in wiki_records}
+    for entry in overrides.reviewed_items:
+        if entry.de_external_id in source_names:
+            raise ConflictingSourceValues(
+                f"reviewed item {entry.de_external_id} now exists in a "
+                f"source; remove it from reviewed_items"
+            )
+        items.append(reviewed_catalog_item(entry))
+
     snapshot = build_snapshot(items, sources, generated_at=generated_at)
     violations = validate_snapshot(snapshot)
     if violations:
@@ -747,6 +784,7 @@ def build_catalog_candidate(
         uncounted_count=uncounted_count,
         matched_count=len(match.items),
         excluded_count=excluded_count,
+        reviewed_item_count=len(overrides.reviewed_items),
         wiki_duplicates_dropped=wiki_duplicates,
         identical_de_duplicates_dropped=len(dedupe.identical_duplicates),
     )

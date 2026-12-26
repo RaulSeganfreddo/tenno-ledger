@@ -1,4 +1,4 @@
-"""Settings page: theme, data paths, export/restore, catalog information.
+"""Settings page: theme, data paths, import/export/restore, catalog info.
 
 The export and restore helpers are module functions so the main-window
 menu can reuse them; all dialogs stay modal and every failure leaves the
@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
 from tenno_ledger import db as database
 from tenno_ledger.services import backup
 from tenno_ledger.ui import theme
+from tenno_ledger.ui.profile_import import import_warframe_profile
 
 
 def export_personal_state(connection, start_dir: Path, parent=None) -> bool:
@@ -134,9 +135,9 @@ def _selectable_label(text: str = "") -> QLabel:
 
 
 class SettingsPage(QWidget):
-    """Minimal settings: appearance, paths, export/restore, catalog info."""
+    """Minimal settings: appearance, paths, import/export, catalog info."""
 
-    restore_completed = Signal()
+    progress_changed = Signal()
 
     def __init__(self, connection, data_dir: Path, backups_dir: Path, parent=None):
         super().__init__(parent)
@@ -180,11 +181,14 @@ class SettingsPage(QWidget):
         catalog_layout.addWidget(self._tracked_label)
         catalog_layout.addWidget(self._snapshot_label)
 
+        import_button = QPushButton("Import Warframe profile…")
+        import_button.clicked.connect(self._import_profile)
         export_button = QPushButton("Export personal state…")
         export_button.clicked.connect(self._export)
         restore_button = QPushButton("Restore personal state…")
         restore_button.clicked.connect(self._restore)
         maintenance_layout = QHBoxLayout()
+        maintenance_layout.addWidget(import_button)
         maintenance_layout.addWidget(export_button)
         maintenance_layout.addWidget(restore_button)
         maintenance_layout.addStretch(1)
@@ -238,4 +242,9 @@ class SettingsPage(QWidget):
             self._connection, self._backups_dir, self._data_dir, self
         ):
             self.refresh()
-            self.restore_completed.emit()
+            self.progress_changed.emit()
+
+    def _import_profile(self) -> None:
+        if import_warframe_profile(self._connection, self._backups_dir, self):
+            self.refresh()
+            self.progress_changed.emit()

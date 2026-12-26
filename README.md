@@ -6,15 +6,15 @@ Arch Linux, keeps player progress on the local machine, and does not
 require a Warframe account integration or an online backend.
 
 Version 0.1 ships a complete offline tracker: the bundled catalog covers
-848 equipment records built from the Digital Extremes Public Export and the
+849 equipment records built from the Digital Extremes Public Export and the
 Warframe Wiki, personal progress lives in a local SQLite database with
 migrations, backups, and JSON export/restore, and the Qt interface offers
-Dashboard, Catalog, Item Details, and Settings pages. No runtime network
-access exists in 0.1.
+Dashboard, Catalog, Item Details, and Settings pages. The application makes
+no network requests at runtime.
 
 The catalog build is fail-closed: every source record must either become a
 catalog item or carry a reviewed disposition with evidence. Known v0.1
-coverage gaps (Plexus, Grimoire, Mandonel) are declared in the data contract
+coverage gaps (Grimoire, Mandonel) are declared in the data contract
 rather than guessed.
 
 ## Product direction
@@ -31,6 +31,32 @@ Version 0.1:
 It does not claim to know total account Mastery, distance to the next
 Mastery Rank, or whether an item is currently obtainable. Those features
 require non-item Mastery sources and belong to later releases.
+
+## Import a Warframe profile
+
+Instead of entering every item by hand, you can import the ranks from your
+public Warframe profile. The application only reads a file you saved.
+
+1. Log in to [warframe.com](https://www.warframe.com), open the browser's
+   developer tools (F12), and find the `user_id` value inside the `user-info`
+   cookie. Copy only that value: other cookies can contain your login session.
+2. Open this address once, with your ID at the end:
+   `https://api.warframe.com/cdn/getProfileViewingData.php?playerId=`.
+   Consoles use another host, for example `api-ps4.warframe.com`. Do not reload
+   it repeatedly: too many requests can temporarily block your IP address.
+3. Save the page as JSON or as "HTML only".
+4. In Tenno Ledger choose **File → Import Warframe profile…**, check the
+   preview, and confirm.
+
+An import only raises ranks and creates a database backup first. It does not
+change which items you own, because the profile does not contain that. Items
+that need gilding are assumed to be gilded.
+
+The saved page contains your account ID, display name, and clan: do not share
+it, and delete it when you no longer need it.
+
+To undo an import, close the application and replace `data.db` with the backup
+shown after the import. Settings lists both folders.
 
 ## Catalog development workflow
 
@@ -54,7 +80,7 @@ offline tests. Normal `pytest` runs never contact the network.
 - Python 3.14 or newer
 - PySide6 / Qt 6
 - Python's `sqlite3` module and SQLite
-- Requests for the catalog builder and, from v0.2 onward, manual in-application refreshes
+- Requests for the catalog builder
 
 The planned entry point is:
 
@@ -87,6 +113,6 @@ python -c "import PySide6, requests, sqlite3, lzma; print('OK')"
 
 ## Data and privacy
 
-Personal progress remains in the local SQLite database and is never sent to catalog sources. Version 0.1 performs no runtime network requests. The development catalog builder retrieves public game and Wiki data to produce the bundled snapshot; v0.2 will add an explicit manual refresh action.
+Personal progress remains in the local SQLite database and is never sent to catalog sources. The application performs no runtime network requests. The development catalog builder retrieves public game and Wiki data to produce the bundled snapshot.
 
 Tenno Ledger is an unofficial personal project and is not affiliated with or endorsed by Digital Extremes. Warframe names, game data, and assets belong to their respective owners. Source provenance and attribution must remain attached to generated catalog data, even while public distribution is out of scope.

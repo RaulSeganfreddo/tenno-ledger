@@ -21,7 +21,7 @@ def test_builds_snapshot_from_source_cache(tmp_path: Path) -> None:
     output = tmp_path / "catalog-v1.json"
     assert build_catalog.main(["--sources", str(cache_dir), "--output", str(output)]) == 0
     snapshot = deserialize_snapshot(output.read_text(encoding="utf-8"))
-    assert [item.name for item in snapshot.items] == ["Skana", "Braton"]
+    assert [item.name for item in snapshot.items] == ["Plexus", "Skana", "Braton"]
     assert validate_snapshot(snapshot) == ()
     # Source metadata comes from the cache, not from the fixtures.
     assert {source.name for source in snapshot.sources} == {
@@ -36,8 +36,8 @@ def test_builds_bundled_snapshot_from_fixtures(tmp_path: Path) -> None:
     snapshot = deserialize_snapshot(output.read_text(encoding="utf-8"))
     # The demo fixtures cover every reviewed disposition path: a normal
     # weapon, an uncounted exalted weapon, and a K-Drive board that has
-    # no Wiki entry at all.
-    assert len(snapshot.items) == 13
+    # no Wiki entry at all. The Plexus comes from the reviewed overrides.
+    assert len(snapshot.items) == 14
     assert validate_snapshot(snapshot) == ()
     uncounted = [item for item in snapshot.items if not item.is_mastery_counted]
     assert [item.name for item in uncounted] == ["Artemis Bow"]

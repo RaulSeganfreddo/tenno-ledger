@@ -1,12 +1,16 @@
+import pytest
+
 from tenno_ledger.mastery import (
     RULE_FORMA_UNLOCK_CAP,
     RULE_GILDING_GATE,
     RULE_NEGATIVE_FORMA_COUNT,
     RULE_RANK_OUT_OF_RANGE,
     RULE_UNCOUNTED_ITEM_CREDITED,
+    credited_rank_from_affinity,
     earned_mastery,
     is_mastered,
     maximum_mastery,
+    minimum_forma_count,
     progress_violations,
     remaining_mastery,
 )
@@ -147,3 +151,52 @@ def test_valid_progress_no_violations() -> None:
     assert progress_violations(
         policy, highest_credited_rank=15, gilded=False, forma_count=3
     ) == ()
+
+
+@pytest.mark.parametrize(
+    ("points", "affinity", "rank"),
+    [
+        (100, 0, 0),
+        (100, 499, 0),
+        (100, 500, 1),
+        (100, 449_999, 29),
+        (100, 450_000, 30),
+        (200, 899_999, 29),
+        (200, 900_000, 30),
+        # The counter keeps growing after the maximum rank.
+        (200, 334_372_136, 30),
+    ],
+)
+def test_credited_rank_from_affinity(points: int, affinity: int, rank: int) -> None:
+    policy = weapon_policy(points_per_rank=points)
+    assert credited_rank_from_affinity(policy, affinity) == rank
+
+
+@pytest.mark.parametrize(
+    ("affinity", "rank", "forma"),
+    [
+        (450_000, 30, 0),
+        (480_500, 31, 1),
+        (512_000, 32, 1),
+        (544_500, 33, 2),
+        (800_000, 40, 5),
+        (127_122_046, 40, 5),
+    ],
+)
+def test_rank_40_affinity_and_the_forma_it_implies(
+    affinity: int, rank: int, forma: int
+) -> None:
+    policy = weapon_policy(max_rank=40, rank_unlock=RankUnlock.FORMA_PLUS_TWO)
+    assert credited_rank_from_affinity(policy, affinity) == rank
+    assert minimum_forma_count(policy, rank) == forma
+    assert progress_violations(
+        policy, highest_credited_rank=rank, gilded=False, forma_count=forma
+    ) == ()
+
+
+def test_affinity_without_a_reviewed_rule_has_no_rank() -> None:
+    assert credited_rank_from_affinity(weapon_policy(points_per_rank=150), 10**6) is None
+    uncounted = MasteryPolicy(
+        MasteryKind.NONE, 0, 0, CreditGate.NONE, RankUnlock.FIXED
+    )
+    assert credited_rank_from_affinity(uncounted, 10**6) is None

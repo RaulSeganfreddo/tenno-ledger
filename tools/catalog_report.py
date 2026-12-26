@@ -357,6 +357,10 @@ def build_report(cache_dir: Path) -> dict:
             ),
             key=lambda entry: entry["internal_name"],
         ),
+        "reviewed_items": [
+            {"unique_name": entry.de_external_id, "name": entry.name}
+            for entry in overrides.reviewed_items
+        ],
         "unclassified_de": unclassified_de,
         "unclassified_wiki": unclassified_wiki,
         "name_only_candidates": [
@@ -395,6 +399,7 @@ def summarize(report: dict) -> None:
         f"({report['match_rate']}% of in-scope DE records)"
     )
     print(f"normalized items:      {report['normalized']}")
+    print(f"reviewed items:        {len(report['reviewed_items'])} (in no source)")
     print(f"  uncounted items:     {len(report['uncounted_items'])}")
     uncounted_reasons = Counter(
         entry["reason"] for entry in report["uncounted_items"]

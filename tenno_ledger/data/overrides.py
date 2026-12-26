@@ -126,6 +126,26 @@ class CompanionGildingType:
 
 
 @dataclass(frozen=True)
+class ReviewedItem:
+    """Equipment that awards Mastery but exists in no structured source.
+
+    The identifier is a real Digital Extremes unique name. When a source
+    starts to ship the record, the build fails so that this entry gets
+    removed instead of silently competing with it.
+    """
+
+    de_external_id: str
+    name: str
+    category: str
+    points_per_rank: int
+    max_rank: int
+    credit_gate: str
+    reason: str
+    evidence: str
+    wiki_page: str | None = None
+
+
+@dataclass(frozen=True)
 class Overrides:
     aliases: tuple[Alias, ...] = ()
     mastery_requirement_overrides: tuple[MasteryRequirementOverride, ...] = ()
@@ -139,6 +159,7 @@ class Overrides:
     excluded_wiki_classes: tuple[WikiClassExclusion, ...] = ()
     excluded_wiki_entries: tuple[WikiEntryExclusion, ...] = ()
     gilded_companion_types: tuple[CompanionGildingType, ...] = ()
+    reviewed_items: tuple[ReviewedItem, ...] = ()
 
     def gilded_types(self) -> frozenset[str]:
         return frozenset(entry.wiki_type.upper() for entry in self.gilded_companion_types)
@@ -259,6 +280,20 @@ def load_overrides(path: Path) -> Overrides:
         )
         for item in data.get("gilded_companion_types", [])
     )
+    reviewed_items = tuple(
+        ReviewedItem(
+            de_external_id=item["de_external_id"],
+            name=item["name"],
+            category=item["category"],
+            points_per_rank=item["points_per_rank"],
+            max_rank=item["max_rank"],
+            credit_gate=item["credit_gate"],
+            reason=item["reason"],
+            evidence=item["evidence"],
+            wiki_page=item.get("wiki_page"),
+        )
+        for item in data.get("reviewed_items", [])
+    )
     return Overrides(
         aliases=aliases,
         mastery_requirement_overrides=mastery_requirement_overrides,
@@ -272,4 +307,5 @@ def load_overrides(path: Path) -> Overrides:
         excluded_wiki_classes=excluded_wiki_classes,
         excluded_wiki_entries=excluded_wiki_entries,
         gilded_companion_types=gilded_companion_types,
+        reviewed_items=reviewed_items,
     )

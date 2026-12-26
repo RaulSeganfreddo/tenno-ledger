@@ -13,3 +13,6 @@ CLAUDE.md
 tenno_ledger/resources/catalog-v1.json
 
 ui-preview/
+
+.scratch/
+writeup.md

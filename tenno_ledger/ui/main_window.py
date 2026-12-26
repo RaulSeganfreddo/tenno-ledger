@@ -19,6 +19,7 @@ from tenno_ledger import db as database
 from tenno_ledger.ui import settings as settings_actions
 from tenno_ledger.ui.catalog import CatalogPage
 from tenno_ledger.ui.dashboard import DashboardPage
+from tenno_ledger.ui.profile_import import import_warframe_profile
 from tenno_ledger.ui.settings import SettingsPage
 
 PAGES = ("Dashboard", "Catalog", "Settings")
@@ -61,7 +62,7 @@ class MainWindow(QMainWindow):
             self._pages[page_name] = page
             self._stack.addWidget(page)
             if isinstance(page, SettingsPage):
-                page.restore_completed.connect(self.refresh_all)
+                page.progress_changed.connect(self.refresh_all)
 
         central = QWidget()
         layout = QHBoxLayout(central)
@@ -112,6 +113,10 @@ class MainWindow(QMainWindow):
 
     def _build_menus(self) -> None:
         file_menu = self.menuBar().addMenu("&File")
+        import_action = QAction("&Import Warframe profile…", self)
+        import_action.triggered.connect(self._import_profile)
+        file_menu.addAction(import_action)
+        file_menu.addSeparator()
         export_action = QAction("&Export personal state…", self)
         export_action.triggered.connect(self._export)
         file_menu.addAction(export_action)
@@ -128,6 +133,10 @@ class MainWindow(QMainWindow):
         about_action = QAction("&About", self)
         about_action.triggered.connect(self._about)
         help_menu.addAction(about_action)
+
+    def _import_profile(self) -> None:
+        if import_warframe_profile(self._connection, self._backups_dir, self):
+            self.refresh_all()
 
     def _export(self) -> None:
         settings_actions.export_personal_state(

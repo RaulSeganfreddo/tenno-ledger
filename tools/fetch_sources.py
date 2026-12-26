@@ -44,7 +44,7 @@ DEFAULT_CACHE_DIR = PROJECT_ROOT / "build" / "sources"
 # would pull PySide6 into this command-line tool.
 APP_VERSION = "0.1.0"
 # Development placeholder for the User-Agent contact the architecture
-# requires; the configured contact is wired in with the v0.2 refresh.
+# requires; no configured contact exists yet.
 DEVELOPMENT_CONTACT = "development contact not configured"
 USER_AGENT = f"TennoLedger/{APP_VERSION} ({DEVELOPMENT_CONTACT})"
 

@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from math import isqrt
 
 from tenno_ledger.models import CreditGate, MasteryKind, MasteryPolicy, RankUnlock
 
@@ -7,6 +8,11 @@ RULE_NEGATIVE_FORMA_COUNT = "negative_forma_count"
 RULE_GILDING_GATE = "gilding_gate"
 RULE_FORMA_UNLOCK_CAP = "forma_unlock_cap"
 RULE_UNCOUNTED_ITEM_CREDITED = "uncounted_item_credited"
+
+# Reviewed: total affinity for rank N is this factor times N squared, keyed
+# by the Mastery points the item awards per rank. Evidence is recorded in
+# docs/data-contract.md, "Warframe profile import".
+AFFINITY_PER_RANK_SQUARED = {100: 500, 200: 1000}
 
 
 def maximum_mastery(policy: MasteryPolicy) -> int:
@@ -40,6 +46,28 @@ def is_mastered(policy: MasteryPolicy, highest_credited_rank: int) -> bool | Non
     if policy.kind is MasteryKind.NONE:
         return None
     return highest_credited_rank == policy.max_rank
+
+
+def credited_rank_from_affinity(policy: MasteryPolicy, affinity: int) -> int | None:
+    """Highest credited rank for a profile's lifetime affinity on one item.
+
+    The counter keeps growing after the item reaches its maximum rank, so
+    the result is capped at max_rank. None when the item cannot earn
+    Mastery or no reviewed affinity rule covers its policy.
+    """
+    if policy.kind is MasteryKind.NONE:
+        return None
+    factor = AFFINITY_PER_RANK_SQUARED.get(policy.points_per_rank)
+    if factor is None:
+        return None
+    return min(policy.max_rank, isqrt(max(0, affinity) // factor))
+
+
+def minimum_forma_count(policy: MasteryPolicy, highest_credited_rank: int) -> int:
+    """Fewest Forma that make the credited rank reachable."""
+    if policy.rank_unlock is not RankUnlock.FORMA_PLUS_TWO:
+        return 0
+    return max(0, (highest_credited_rank - 30 + 1) // 2)
 
 
 @dataclass(frozen=True)

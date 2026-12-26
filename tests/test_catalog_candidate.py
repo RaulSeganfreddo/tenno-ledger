@@ -17,6 +17,7 @@ from tenno_ledger.data.normalize import (
 from tenno_ledger.data.overrides import load_overrides
 from tenno_ledger.data.public_export import DeRecord
 from tenno_ledger.data.source_cache import load_records as load_cached_records
+from tenno_ledger.models import CreditGate, MasteryKind, MasteryPolicy, RankUnlock
 from tenno_ledger.snapshot import SnapshotRule, validate_snapshot
 
 from test_source_cache import sample_cache
@@ -55,7 +56,8 @@ def mystery_record() -> DeRecord:
 def test_builds_a_valid_candidate_from_fixtures() -> None:
     candidate = fixture_candidate()
     assert validate_snapshot(candidate.snapshot) == ()
-    assert candidate.item_count == 13
+    assert candidate.item_count == 14
+    assert candidate.reviewed_item_count == 1
     assert candidate.item_count == len(candidate.snapshot.items)
     assert candidate.uncounted_count == 1
     assert candidate.matched_count == 12
@@ -84,12 +86,48 @@ def test_builds_a_candidate_from_the_source_cache(tmp_path: Path) -> None:
         cached.sources,
         generated_at=GENERATED_AT,
     )
-    assert [item.name for item in candidate.snapshot.items] == ["Skana", "Braton"]
-    assert candidate.item_count == 2
+    assert [item.name for item in candidate.snapshot.items] == [
+        "Plexus",
+        "Skana",
+        "Braton",
+    ]
+    assert candidate.item_count == 3
     assert candidate.matched_count == 2
     assert candidate.uncounted_count == 0
     assert candidate.excluded_count == 0
     assert validate_snapshot(candidate.snapshot) == ()
+
+
+def test_plexus_is_a_counted_reviewed_item() -> None:
+    plexus = next(
+        item for item in fixture_candidate().snapshot.items if item.name == "Plexus"
+    )
+    assert plexus.id == "de:/Lotus/Types/Game/CrewShip/RailJack/DefaultHarness"
+    assert plexus.is_mastery_counted
+    assert plexus.mastery_policy == MasteryPolicy(
+        MasteryKind.PER_RANK, 30, 200, CreditGate.NONE, RankUnlock.FIXED
+    )
+    assert {reference.source for reference in plexus.provenance.values()} == {
+        "reviewed"
+    }
+
+
+def test_reviewed_item_that_a_source_now_ships_blocks_the_build(
+    tmp_path: Path,
+) -> None:
+    cached = load_cached_records(sample_cache(tmp_path / "cache"))
+    overrides = load_overrides(OVERRIDES_PATH)
+    stale = dataclasses.replace(
+        overrides.reviewed_items[0],
+        de_external_id=cached.de_records[0].unique_name,
+    )
+    with pytest.raises(ConflictingSourceValues, match="reviewed item"):
+        build_catalog_candidate(
+            cached.de_records,
+            cached.wiki_records,
+            dataclasses.replace(overrides, reviewed_items=(stale,)),
+            cached.sources,
+        )
 
 
 def test_duplicate_de_records_raise_their_conflicts(tmp_path: Path) -> None:

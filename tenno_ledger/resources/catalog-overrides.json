@@ -60,6 +60,19 @@
       "evidence": "https://wiki.warframe.com/w/Sirocco"
     }
   ],
+  "reviewed_items": [
+    {
+      "de_external_id": "/Lotus/Types/Game/CrewShip/RailJack/DefaultHarness",
+      "name": "Plexus",
+      "category": "railjack",
+      "points_per_rank": 200,
+      "max_rank": 30,
+      "credit_gate": "none",
+      "wiki_page": "https://wiki.warframe.com/w/Plexus",
+      "reason": "The Plexus awards 200 Mastery per rank up to rank 30 but is absent from the Public Export and the Wiki modules. Its identifier comes from the XPInfo list of the Digital Extremes profile endpoint; FrameForge maps the same identifier to the Plexus.",
+      "evidence": "https://wiki.warframe.com/w/Plexus ; https://github.com/Lyrex/FrameForge-Linux/pull/81"
+    }
+  ],
   "component_families": [
     {
       "name": "zaw",
