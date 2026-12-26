@@ -13,6 +13,23 @@ from tenno_ledger.db import apply_migrations, connect  # noqa: E402
 MIGRATIONS_DIR = Path(str(resource_files("tenno_ledger.migrations")))
 
 
+@pytest.fixture(autouse=True)
+def isolated_settings(tmp_path):
+    """Keep QSettings of every test in its own directory.
+
+    Qt resolves the settings path once per process, so changing
+    XDG_CONFIG_HOME alone would not separate tests, and a widget that
+    saves a preference could write to the developer's real configuration.
+    """
+    from PySide6.QtCore import QSettings
+
+    QSettings.setPath(
+        QSettings.Format.NativeFormat,
+        QSettings.Scope.UserScope,
+        str(tmp_path / "settings"),
+    )
+
+
 @pytest.fixture
 def conn(tmp_path: Path):
     """A connection to a fresh, fully migrated database."""

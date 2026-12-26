@@ -295,6 +295,24 @@ def test_invalid_json_rejected(conn, tmp_path) -> None:
         (lambda p: p["items"][0].__setitem__("owned", "yes"), "owned"),
         (lambda p: p["items"][0].__setitem__("forma_count", 1.5), "forma_count"),
         (lambda p: p["items"][0].__setitem__("priority", "high"), "priority"),
+        (lambda p: p["items"][0].__setitem__("notes", "\ud800"), "valid Unicode"),
+        (
+            lambda p: p["items"][0]["identity_hint"].__setitem__("name", "\udfff"),
+            "valid Unicode",
+        ),
+        # Numbers no real export contains would overflow the interface.
+        (
+            lambda p: p["items"][0].__setitem__("highest_credited_rank", 2**31),
+            "highest_credited_rank is out of range",
+        ),
+        (
+            lambda p: p["items"][0].__setitem__("forma_count", 2**63),
+            "forma_count is out of range",
+        ),
+        (
+            lambda p: p["items"][0].__setitem__("priority", -(2**63)),
+            "priority is out of range",
+        ),
         (lambda p: p["items"][0].__setitem__("notes", 42), "notes"),
         (
             lambda p: p["items"][0].__setitem__("updated_at", "2026-08-26"),
@@ -318,3 +336,9 @@ def test_invalid_exports_fail_before_any_write(
         restore_progress(conn, json.dumps(payload), tmp_path / "restore-backups")
     assert all_rows(conn) == baseline
     assert list((tmp_path / "restore-backups").glob("*.db")) == []
+
+
+@pytest.mark.parametrize("text", ["[" * 200_000, "9" * 5_000, '{"a": NaN'])
+def test_extreme_json_is_an_ordinary_parse_error(conn, tmp_path, text) -> None:
+    with pytest.raises(ExportParseError):
+        restore_progress(conn, text, tmp_path / "restore-backups")

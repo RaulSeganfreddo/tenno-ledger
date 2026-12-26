@@ -133,7 +133,7 @@ def test_import_refreshes_the_main_window(
     settings = window.findChild(SettingsPage)
     with qtbot.waitSignal(settings.progress_changed):
         settings._import_profile()
-    assert window._pages["Dashboard"]._earned_value.text() == "3,000"
+    assert window._pages["Dashboard"]._earned.text() == "3,000"
 
 
 def test_failed_backup_reports_that_nothing_changed(
@@ -164,4 +164,4 @@ def test_file_menu_action_imports_and_refreshes(
         if action.text() == "&Import Warframe profile…"
     )
     action.trigger()
-    assert window._pages["Dashboard"]._earned_value.text() == "3,000"
+    assert window._pages["Dashboard"]._earned.text() == "3,000"

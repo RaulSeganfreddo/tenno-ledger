@@ -8,9 +8,8 @@ require a Warframe account integration or an online backend.
 Version 0.1 ships a complete offline tracker: the bundled catalog covers
 849 equipment records built from the Digital Extremes Public Export and the
 Warframe Wiki, personal progress lives in a local SQLite database with
-migrations, backups, and JSON export/restore, and the Qt interface offers
-Dashboard, Catalog, Item Details, and Settings pages. The application makes
-no network requests at runtime.
+migrations, backups, and JSON export/restore. The application makes no
+network requests at runtime.
 
 The catalog build is fail-closed: every source record must either become a
 catalog item or carry a reviewed disposition with evidence. Known v0.1
@@ -31,6 +30,22 @@ Version 0.1:
 It does not claim to know total account Mastery, distance to the next
 Mastery Rank, or whether an item is currently obtainable. Those features
 require non-item Mastery sources and belong to later releases.
+
+## Using the interface
+
+- **Dashboard** shows tracked equipment Mastery, progress per category, and the
+  items closest to being mastered.
+- **Catalog** shows the items as a grid of cards or as a list. The sidebar picks
+  a category; the search box, the state buttons, and the Show and Sort boxes
+  narrow it down.
+- Selecting an item opens it in the side panel. Edits are saved at once, and
+  **Edit → Undo** takes them back. Selecting several items with Ctrl or Shift
+  offers the same actions for all of them.
+- **Settings** switches between the dark and light theme, and exports or restores
+  personal progress.
+
+Shortcuts: Ctrl+F searches, Ctrl+M marks the selection as mastered, Ctrl+Z
+undoes, Ctrl+1 and Ctrl+2 switch between Dashboard and Catalog.
 
 ## Import a Warframe profile
 
@@ -69,11 +84,22 @@ python tools/catalog_report.py --json build/catalog-report.json
 python tools/build_catalog.py --sources build/sources
 ```
 
-`fetch_sources.py` is the only component that contacts live services;
+`fetch_sources.py` and `fetch_images.py` are the only components that contact
+live services;
 `catalog_report.py` reports every record that would be discarded;
 `build_catalog.py` validates the complete candidate before replacing the
 bundled snapshot. `--fixtures` builds the small demo catalog used by the
 offline tests. Normal `pytest` runs never contact the network.
+
+Item images are optional. The application shows a placeholder until this tool
+downloads the official ones (about 43 MB, stored as about 8 MB):
+
+```bash
+python tools/fetch_images.py
+```
+
+The images are game artwork that belongs to Digital Extremes. They are written to
+`tenno_ledger/resources/item-images/`, which git ignores.
 
 ## Planned stack
 

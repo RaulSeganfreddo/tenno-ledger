@@ -27,6 +27,7 @@ from tenno_ledger import db as database
 from tenno_ledger.services import backup
 from tenno_ledger.ui import theme
 from tenno_ledger.ui.profile_import import import_warframe_profile
+from tenno_ledger.ui.widgets import literal
 
 
 def export_personal_state(connection, start_dir: Path, parent=None) -> bool:
@@ -48,7 +49,7 @@ def export_personal_state(connection, start_dir: Path, parent=None) -> bool:
         QMessageBox.critical(
             parent,
             "Export failed",
-            f"The personal state could not be written.\n\n{exc}",
+            literal(f"The personal state could not be written.\n\n{exc}"),
         )
         return False
     QMessageBox.information(
@@ -71,11 +72,11 @@ def restore_personal_state(
         return False
     try:
         text = Path(path_text).read_text(encoding="utf-8")
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         QMessageBox.critical(
             parent,
             "Restore failed",
-            f"The file could not be read.\n\n{exc}",
+            literal(f"The file could not be read.\n\n{exc}"),
         )
         return False
     try:
@@ -84,8 +85,10 @@ def restore_personal_state(
         QMessageBox.critical(
             parent,
             "Restore failed",
-            "The file is not a valid personal-state export.\n\n"
-            f"{exc}\n\nNo data was changed.",
+            literal(
+                "The file is not a valid personal-state export. "
+                f"No data was changed.\n\n{exc}"
+            ),
         )
         return False
     answer = QMessageBox.question(
@@ -106,14 +109,14 @@ def restore_personal_state(
         QMessageBox.critical(
             parent,
             "Restore failed",
-            f"{exc}\n\nYour existing personal state was not changed.",
+            literal(f"Your existing personal state was not changed.\n\n{exc}"),
         )
         return False
     except OSError as exc:
         QMessageBox.critical(
             parent,
             "Restore failed",
-            f"{exc}\n\nYour existing personal state was not changed.",
+            literal(f"Your existing personal state was not changed.\n\n{exc}"),
         )
         return False
     QMessageBox.information(
@@ -172,13 +175,11 @@ class SettingsPage(QWidget):
         data_layout.addWidget(open_button, alignment=Qt.AlignmentFlag.AlignLeft)
 
         self._catalog_items_label = _selectable_label()
-        self._tracked_label = _selectable_label()
         self._snapshot_label = _selectable_label()
         catalog_group = QGroupBox("Catalog")
         catalog_layout = QVBoxLayout(catalog_group)
         catalog_layout.addWidget(QLabel("Installed catalog"))
         catalog_layout.addWidget(self._catalog_items_label)
-        catalog_layout.addWidget(self._tracked_label)
         catalog_layout.addWidget(self._snapshot_label)
 
         import_button = QPushButton("Import Warframe profile…")
@@ -194,8 +195,8 @@ class SettingsPage(QWidget):
         maintenance_layout.addStretch(1)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 16, 16, 16)
-        layout.setSpacing(12)
+        layout.setContentsMargins(28, 20, 28, 20)
+        layout.setSpacing(14)
         layout.addWidget(appearance_group)
         layout.addWidget(data_group)
         layout.addWidget(catalog_group)

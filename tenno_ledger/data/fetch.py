@@ -7,8 +7,10 @@ modules through exactly the same HTTP policy. It is the only module of
 the package allowed to import ``requests``; ``public_export.py`` and
 ``wiki.py`` stay pure parsers.
 
-Every request is HTTPS to an approved host, sequential, time-bounded,
-size-bounded, and retried only for transient failures. The module never
+Every request is HTTPS to an approved host, time-bounded, size-bounded,
+and retried only for transient failures. Catalog sources are requested
+one at a time; ``tools/fetch_images.py`` downloads item images with a few
+parallel sessions through the same policy. The module never
 prints: callers decide what to report.
 
 A sync resolves every source and validates each payload it interprets
@@ -48,6 +50,7 @@ from tenno_ledger.timeutil import utc_now
 
 INDEX_URL = "https://origin.warframe.com/PublicExport/index_en.txt.lzma"
 MANIFEST_BASE = "https://content.warframe.com/PublicExport/Manifest"
+IMAGE_BASE = "https://content.warframe.com/PublicExport"
 WIKI_API = "https://wiki.warframe.com/api.php"
 
 # Reviewed: the only hosts the catalog refresh may contact.
@@ -91,6 +94,15 @@ MAX_ERROR_TEXT = 200
 # name is an identifier plus the .json extension.
 _MANIFEST_FILE = re.compile(r"[A-Za-z0-9_]+\.json")
 _MANIFEST_SUFFIX = re.compile(r"[A-Za-z0-9_+-]{1,128}")
+
+# The image manifest maps an item to "/Lotus/<path>.png!<hash>". The path
+# becomes part of a URL, so only plain path segments are accepted: no
+# query, no fragment, no percent escapes, and no "." or ".." segments.
+_IMAGE_MANIFEST = "ExportManifest"
+_TEXTURE = re.compile(
+    r"/Lotus(?:/[A-Za-z0-9_-][A-Za-z0-9_.-]*)+\.png![A-Za-z0-9_+-]{1,128}"
+)
+_PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 _CHUNK_SIZE = 64 * 1024
 
@@ -347,6 +359,72 @@ def sync_sources(
         index_manifests=len(index),
         index_bytes=len(index_payload),
     )
+
+
+def fetch_image_manifest(
+    session: requests.Session,
+    *,
+    user_agent: str,
+    sleep: Callable[[float], None] = time.sleep,
+) -> dict[str, str]:
+    """Return {Digital Extremes unique name: texture location}.
+
+    A location that is not a plain texture path is left out, so callers
+    only ever see values that fetch_item_image() accepts.
+    """
+    _, index = _fetch_index(session, user_agent=user_agent, sleep=sleep)
+    suffix = index.get(f"{_IMAGE_MANIFEST}.json")
+    if suffix is None or _MANIFEST_SUFFIX.fullmatch(suffix) is None:
+        raise UnexpectedSourceResponseError(
+            "the export index has no usable image manifest"
+        )
+    payload = _request(
+        session,
+        f"{MANIFEST_BASE}/{_IMAGE_MANIFEST}.json!{suffix}",
+        user_agent=user_agent,
+        sleep=sleep,
+    )
+    data = _decode_json(payload, "image manifest")
+    records = data.get("Manifest") if isinstance(data, dict) else None
+    if not isinstance(records, list):
+        raise UnexpectedSourceResponseError("image manifest has no record list")
+    textures: dict[str, str] = {}
+    for record in records:
+        if not isinstance(record, dict):
+            continue
+        name = record.get("uniqueName")
+        texture = record.get("textureLocation")
+        if (
+            isinstance(name, str)
+            and isinstance(texture, str)
+            and _TEXTURE.fullmatch(texture)
+        ):
+            textures[name] = texture
+    if not textures:
+        raise UnexpectedSourceResponseError("image manifest has no usable records")
+    return textures
+
+
+def fetch_item_image(
+    session: requests.Session,
+    texture: str,
+    *,
+    user_agent: str,
+    sleep: Callable[[float], None] = time.sleep,
+) -> bytes:
+    """Download one PNG named by the image manifest."""
+    if _TEXTURE.fullmatch(texture) is None:
+        raise UnexpectedSourceResponseError(
+            f"refusing malformed texture location {_short(texture)}"
+        )
+    payload = _request(
+        session, f"{IMAGE_BASE}{texture}", user_agent=user_agent, sleep=sleep
+    )
+    if not payload.startswith(_PNG_SIGNATURE):
+        raise UnexpectedSourceResponseError(
+            f"image {_short(texture)} is not a PNG file"
+        )
+    return payload
 
 
 def _fetch_index(

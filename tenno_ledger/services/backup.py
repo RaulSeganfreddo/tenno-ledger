@@ -23,6 +23,9 @@ from tenno_ledger.timeutil import is_utc_timestamp, utc_now
 
 EXPORT_SCHEMA_VERSION = 1
 EXPORT_APP = "tenno-ledger"
+# Far above any real rank, Forma count, or priority. Larger numbers mean a
+# damaged file and would overflow the interface or SQLite.
+MAX_NUMBER = 1_000_000
 
 
 class BackupError(Exception):
@@ -97,7 +100,8 @@ def parse_export(text: str) -> list[RestoredItem]:
     """
     try:
         payload = json.loads(text)
-    except json.JSONDecodeError as exc:
+    except (ValueError, RecursionError) as exc:
+        # Also numbers with thousands of digits and extreme nesting.
         raise ExportParseError(f"export is not valid JSON: {exc}") from exc
     try:
         if not isinstance(payload, dict):
@@ -149,6 +153,13 @@ def _parse_item(raw: dict, ctx: str, seen: set[str]) -> RestoredItem:
         updated_at = require_str(raw, "updated_at", ctx)
     except JsonShapeError as exc:
         raise ExportParseError(str(exc)) from exc
+    for field, number in (
+        ("highest_credited_rank", rank),
+        ("forma_count", forma_count),
+        ("priority", priority or 0),
+    ):
+        if abs(number) > MAX_NUMBER:
+            raise ExportParseError(f"{ctx}.{field} is out of range")
     if not is_utc_timestamp(updated_at):
         raise ExportParseError(
             f"{ctx}.updated_at {updated_at!r} is not a UTC timestamp"
@@ -164,6 +175,9 @@ def _parse_item(raw: dict, ctx: str, seen: set[str]) -> RestoredItem:
             )
         except JsonShapeError as exc:
             raise ExportParseError(str(exc)) from exc
+    for value in (item_id, notes, name_hint, category_hint):
+        if value is not None and not _is_storable(value):
+            raise ExportParseError(f"{ctx} contains text that is not valid Unicode")
     progress = UserItemProgress(
         item_id=item_id,
         highest_credited_rank=rank,
@@ -179,6 +193,15 @@ def _parse_item(raw: dict, ctx: str, seen: set[str]) -> RestoredItem:
     return RestoredItem(
         progress=progress, name_hint=name_hint, category_hint=category_hint
     )
+
+
+def _is_storable(text: str) -> bool:
+    """Whether SQLite can store the text; JSON allows half a surrogate pair."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def preview_restore(connection, text: str) -> RestorePreview:

@@ -345,6 +345,9 @@ def test_set_owned_for_items_keeps_unresolved_and_inactive_progress(conn) -> Non
 def test_set_owned_for_items_rolls_back_the_whole_selection(conn, monkeypatch) -> None:
     install_sample_catalog(conn)
     seed_progress(conn)
+    # Alpha must need the change too: rows that already have the value
+    # are not written.
+    set_progress_owned(conn, ITEM_ALPHA, False)
     # A fixed timestamp makes the whole-row comparison below meaningful:
     # utc_now() has one-second resolution, so an unrolled-back write could
     # otherwise compare equal on updated_at.

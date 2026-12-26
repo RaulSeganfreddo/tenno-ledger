@@ -35,7 +35,6 @@ from tenno_ledger.db import (
 from tenno_ledger.models import UserItemProgress
 from tenno_ledger.services.catalog import install_bundled_catalog
 from tenno_ledger.snapshot import SourceMetadata, build_snapshot, serialize
-from tenno_ledger.ui.item_details import ItemDetailsDialog
 from tenno_ledger.ui.main_window import MainWindow
 
 from ui_helpers import (
@@ -84,7 +83,12 @@ def test_starts_and_stays_usable_without_network(
     try:
         for row in range(window._navigation.count()):
             window._navigation.setCurrentRow(row)
-        assert window._navigation.count() == 3
+        names = [
+            window._navigation.item(row).text()
+            for row in range(window._navigation.count())
+        ]
+        assert names[:3] == ["Dashboard", "Catalog", "Warframes"]
+        assert names[-1] == "Settings"
         assert window._status_label.text()
     finally:
         window.close()
@@ -255,9 +259,11 @@ def test_no_ui_surface_claims_account_mastery(
         window._navigation.setCurrentRow(row)
     _assert_no_mastery_claims(_iter_ui_texts(window))
 
-    dialog = ItemDetailsDialog(conn, ITEM_ALPHA, parent=window)
-    qtbot.addWidget(dialog)
-    _assert_no_mastery_claims(_iter_ui_texts(dialog))
+    # The side panel fills in only once an item is selected.
+    window.open_item(ITEM_ALPHA)
+    texts = _iter_ui_texts(window)
+    assert "Mark as mastered" in texts or "Mastered" in texts
+    _assert_no_mastery_claims(texts)
 
 
 def test_log_text_never_claims_account_mastery(

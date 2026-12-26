@@ -1,6 +1,6 @@
 import re
 import sqlite3
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
@@ -10,6 +10,7 @@ from tenno_ledger.mastery import (
     earned_mastery,
     is_mastered,
     maximum_mastery,
+    minimum_forma_count,
     progress_violations,
 )
 from tenno_ledger.models import (
@@ -293,6 +294,17 @@ def set_progress_owned(
     )
 
 
+def set_progress_ignored(
+    connection: sqlite3.Connection, item_id: str, ignored: bool
+) -> None:
+    """Toggle the ignored flag on an existing progress row."""
+    connection.execute(
+        "UPDATE user_item_progress SET ignored = ?, updated_at = ? "
+        "WHERE item_id = ?",
+        (int(ignored), utc_now(), item_id),
+    )
+
+
 def get_progress(
     connection: sqlite3.Connection, item_id: str
 ) -> UserItemProgress | None:
@@ -416,6 +428,7 @@ class CatalogOverviewRow:
     item_id: str
     name: str
     category: str | None
+    subcategory: str | None
     mastery_kind: str | None
     max_rank: int | None
     points_per_rank: int | None
@@ -444,7 +457,7 @@ class CatalogOverviewRow:
 _OVERVIEW_PROJECTION = """
     SELECT
         COALESCE(c.id, p.item_id) AS item_id,
-        c.name, c.category, c.mastery_kind, c.max_rank,
+        c.name, c.category, c.subcategory, c.mastery_kind, c.max_rank,
         c.points_per_rank, c.credit_gate, c.rank_unlock,
         c.is_mastery_counted, c.is_modular, c.mastery_requirement,
         c.is_active,
@@ -493,6 +506,14 @@ def get_catalog_overview(
     return None
 
 
+def catalog_description(connection: sqlite3.Connection, item_id: str) -> str | None:
+    """The catalog's description text for one item, or None."""
+    row = connection.execute(
+        "SELECT description FROM catalog_items WHERE id = ?", (item_id,)
+    ).fetchone()
+    return None if row is None else row["description"]
+
+
 def overview_by_external_id(
     connection: sqlite3.Connection, source: str
 ) -> dict[str, CatalogOverviewRow]:
@@ -533,6 +554,7 @@ def _overview_from_row(row: sqlite3.Row) -> CatalogOverviewRow:
         item_id=row["item_id"],
         name=display_name,
         category=row["category"],
+        subcategory=row["subcategory"],
         mastery_kind=row["mastery_kind"],
         max_rank=row["max_rank"],
         points_per_rank=row["points_per_rank"],
@@ -732,11 +754,33 @@ def set_owned_for_items(
     rows: Iterable[CatalogOverviewRow],
     owned: bool,
 ) -> None:
-    """Set ownership for many catalog rows in one transaction.
+    """Set ownership for many catalog rows in one transaction."""
+    _set_flag_for_items(connection, rows, "owned", set_progress_owned, owned)
 
-    Rows that already have personal progress only change ``owned``; rows
+
+def set_ignored_for_items(
+    connection: sqlite3.Connection,
+    rows: Iterable[CatalogOverviewRow],
+    ignored: bool,
+) -> None:
+    """Hide many catalog rows from normal tracking, or bring them back."""
+    _set_flag_for_items(
+        connection, rows, "ignored", set_progress_ignored, ignored
+    )
+
+
+def _set_flag_for_items(
+    connection: sqlite3.Connection,
+    rows: Iterable[CatalogOverviewRow],
+    flag: str,
+    update: Callable[[sqlite3.Connection, str, bool], None],
+    value: bool,
+) -> None:
+    """Set one personal flag for many catalog rows in one transaction.
+
+    Rows that already have personal progress only change that flag; rows
     without progress get a minimal valid row carrying the usual identity
-    hints. Whether a row already exists is read back from the database
+    hints. A row that already has the value is not written at all. Whether a row already exists is read back from the database
     rather than taken from the caller's overview snapshot, so a stale
     snapshot can never reset another personal field. Any failure rolls the
     whole selection back.
@@ -749,15 +793,118 @@ def set_owned_for_items(
         return
     with transaction(connection):
         for row in items:
-            if get_progress(connection, row.item_id) is None:
+            stored = get_progress(connection, row.item_id)
+            if stored is None:
                 upsert_progress(
                     connection,
-                    UserItemProgress(item_id=row.item_id, owned=owned),
+                    replace(UserItemProgress(item_id=row.item_id), **{flag: value}),
                     policy=overview_policy(row),
                     catalog_item=hint_catalog_item(row),
                 )
+            elif getattr(stored, flag) != value:
+                update(connection, row.item_id, value)
+
+
+def mark_items_mastered(
+    connection: sqlite3.Connection, rows: Iterable[CatalogOverviewRow]
+) -> int:
+    """Raise many items to their maximum rank in one transaction.
+
+    Returns how many items changed. Items that cannot earn Mastery and
+    unresolved items are skipped: neither has a maximum to reach. Reaching
+    the maximum implies the gilding and the Forma that rank requires, so
+    both are raised to the minimum the Mastery rules accept; every other
+    personal field is kept.
+    """
+    changed = 0
+    with transaction(connection):
+        for row in rows:
+            policy = overview_policy(row)
+            if policy is None or policy.kind is MasteryKind.NONE:
+                continue
+            changed += raise_credited_rank(
+                connection,
+                row,
+                rank=policy.max_rank,
+                forma_count=minimum_forma_count(policy, policy.max_rank),
+                gilded=policy.credit_gate is CreditGate.GILDED,
+            )
+    return changed
+
+
+_PROGRESS_COLUMNS = (
+    "item_id",
+    "highest_credited_rank",
+    "owned",
+    "crafted",
+    "gilded",
+    "forma_count",
+    "priority",
+    "ignored",
+    "notes",
+    "last_known_name",
+    "last_known_category",
+    "updated_at",
+)
+
+StoredProgress = dict[str, tuple | None]
+
+
+def read_stored_progress(
+    connection: sqlite3.Connection, item_ids: Iterable[str]
+) -> StoredProgress:
+    """The exact stored progress rows, or None for items without one."""
+    query = (
+        f"SELECT {', '.join(_PROGRESS_COLUMNS)} FROM user_item_progress "
+        "WHERE item_id = ?"
+    )
+    stored: StoredProgress = {}
+    for item_id in item_ids:
+        row = connection.execute(query, (item_id,)).fetchone()
+        stored[item_id] = None if row is None else tuple(row)
+    return stored
+
+
+def same_progress(first: StoredProgress, second: StoredProgress) -> bool:
+    """Whether two readings agree on everything but the write time."""
+
+    def values(stored: StoredProgress) -> dict:
+        # updated_at is the last column.
+        return {key: row and row[:-1] for key, row in stored.items()}
+
+    return values(first) == values(second)
+
+
+def restore_stored_progress(
+    connection: sqlite3.Connection,
+    stored: StoredProgress,
+    *,
+    expected: StoredProgress,
+) -> bool:
+    """Put rows from read_stored_progress() back, in one transaction.
+
+    This is the undo path: rows return byte for byte, and items that had
+    no progress row lose the one added since. Only the given items are
+    touched. Nothing is written, and the result is False, unless the rows
+    still hold the expected values.
+    """
+    insert = (
+        f"INSERT OR REPLACE INTO user_item_progress "
+        f"({', '.join(_PROGRESS_COLUMNS)}) "
+        f"VALUES ({', '.join('?' for _ in _PROGRESS_COLUMNS)})"
+    )
+    with transaction(connection):
+        current = read_stored_progress(connection, expected)
+        if not same_progress(current, expected):
+            return False
+        for item_id, row in stored.items():
+            if row is None:
+                connection.execute(
+                    "DELETE FROM user_item_progress WHERE item_id = ?", (item_id,)
+                )
             else:
-                set_progress_owned(connection, row.item_id, owned)
+                connection.execute(insert, row)
+    return True
 
 
 def raise_credited_rank(

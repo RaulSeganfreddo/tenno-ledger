@@ -2,6 +2,7 @@
 
 import json
 
+import pytest
 from PySide6.QtWidgets import QMessageBox
 
 from tenno_ledger import db as database
@@ -148,3 +149,25 @@ def test_restore_rejects_invalid_file_without_changes(
     assert database.list_progress(conn) == before
     assert questions == []
     assert criticals and "not a valid personal-state export" in criticals[0]
+
+
+@pytest.mark.parametrize(
+    ("content", "message"),
+    [
+        (b"\xff\xfe\x00broken", "could not be read"),
+        (b'{"schema_version": "<b>1</b>"}', "&lt;b&gt;1&lt;/b&gt;"),
+    ],
+)
+def test_restore_explains_an_unreadable_file(
+    qtbot, conn, tmp_path, monkeypatch, content, message
+) -> None:
+    bad_path = tmp_path / "bad.json"
+    bad_path.write_bytes(content)
+    _, _, criticals = _patch_messages(monkeypatch)
+    monkeypatch.setattr(
+        settings_module.QFileDialog,
+        "getOpenFileName",
+        staticmethod(lambda *args, **kwargs: (str(bad_path), "")),
+    )
+    assert restore_personal_state(conn, tmp_path / "b", tmp_path, None) is False
+    assert len(criticals) == 1 and message in criticals[0]

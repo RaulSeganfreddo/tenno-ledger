@@ -167,7 +167,7 @@ def _summary_text(plan: profile_import.ImportPlan) -> str:
     if any(change.assumes_gilded for change in plan.changes):
         lines.append(
             "Items that need gilding are assumed to be gilded. Correct them in "
-            "Item Details if they are not."
+            "the catalog if they are not."
         )
     lines.append(
         "Owned, notes, priority, and ignored items stay as they are: the "
