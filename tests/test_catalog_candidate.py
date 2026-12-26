@@ -174,6 +174,15 @@ def test_record_the_wiki_does_not_identify_uses_its_reviewed_rank() -> None:
     }
 
 
+def test_game_color_markers_are_removed_from_descriptions() -> None:
+    marked = dataclasses.replace(
+        MANDONEL, description="Fires <DT_RADIATION_COLOR>Radiation projectiles."
+    )
+    items = candidate_with(marked).snapshot.items
+    mandonel = next(item for item in items if item.name == "Mandonel")
+    assert mandonel.description == "Fires Radiation projectiles."
+
+
 def test_wiki_entry_for_an_unlinked_record_blocks_the_build() -> None:
     """The reviewed entry must go once the Wiki identifies the item."""
     wiki = WikiRecord(

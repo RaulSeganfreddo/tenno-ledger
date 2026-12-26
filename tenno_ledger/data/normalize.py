@@ -1,3 +1,4 @@
+import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 
@@ -262,6 +263,7 @@ def is_excluded(de: DeRecord) -> str | None:
 
 
 _ARCHWING_PREFIX = "<ARCHWING> "
+_COLOR_MARKER = re.compile(r"<DT_[A-Z_]+>")
 
 
 @dataclass(frozen=True)
@@ -492,7 +494,7 @@ def normalize_item(
     return CatalogItem(
         id=f"de:{de.unique_name}",
         name=_clean_display_name(de.name),
-        description=de.description,
+        description=_clean_description(de.description),
         category=category,
         subcategory=subcategory,
         mastery_requirement=mastery_requirement,
@@ -658,6 +660,11 @@ def _clean_display_name(name: str) -> str:
     if name.startswith(_ARCHWING_PREFIX):
         return name[len(_ARCHWING_PREFIX):]
     return name
+
+
+def _clean_description(text: str | None) -> str | None:
+    """Drop the damage-type color markers the game puts before a word."""
+    return None if text is None else _COLOR_MARKER.sub("", text)
 
 
 class DuplicateDeRecordsError(NormalizationError):
