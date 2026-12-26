@@ -1,6 +1,7 @@
 """Contrast of both color sets, and the style that draws with them."""
 
 import pytest
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -8,6 +9,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QPlainTextEdit,
     QPushButton,
+    QScrollBar,
     QSpinBox,
     QVBoxLayout,
     QWidget,
@@ -114,3 +116,20 @@ def test_style_draws_every_control_state(qtbot, mode) -> None:
 def test_unknown_mode_is_refused(qtbot) -> None:
     with pytest.raises(ValueError):
         theme.apply_mode(QApplication.instance(), "sepia")
+
+
+def test_a_scroll_bar_without_range_is_not_drawn(qtbot) -> None:
+    app = QApplication.instance()
+    theme.apply_mode(app, theme.MODE_DARK)
+    bar = QScrollBar(Qt.Orientation.Vertical)
+    qtbot.addWidget(bar)
+    bar.resize(12, 200)
+
+    def colors() -> set[int]:
+        image = bar.grab().toImage()
+        return {image.pixel(6, y) for y in range(0, image.height(), 5)}
+
+    bar.setRange(0, 0)
+    assert len(colors()) == 1
+    bar.setRange(0, 100)
+    assert len(colors()) > 1

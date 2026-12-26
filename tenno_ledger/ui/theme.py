@@ -264,6 +264,8 @@ class LedgerStyle(QProxyStyle):
                 area = self.subControlRect(control, option, part, widget)
                 _chevron(painter, QRectF(area).center(), 3.0, down=down)
         elif control == complex_control.CC_ScrollBar:
+            if option.maximum <= option.minimum:
+                return  # nothing to scroll
             slider = QRectF(
                 self.subControlRect(control, option, sub.SC_ScrollBarSlider, widget)
             ).adjusted(3, 3, -3, -3)
