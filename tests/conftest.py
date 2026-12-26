@@ -8,7 +8,15 @@ from pathlib import Path  # noqa: E402
 
 import pytest  # noqa: E402
 
+from tenno_ledger.data.fixtures import (  # noqa: E402
+    load_records,
+    load_source_metadata,
+)
+from tenno_ledger.data.normalize import build_catalog_candidate  # noqa: E402
+from tenno_ledger.data.overrides import load_overrides  # noqa: E402
 from tenno_ledger.db import apply_migrations, connect  # noqa: E402
+from tenno_ledger.services import catalog as catalog_service  # noqa: E402
+from tenno_ledger.snapshot import serialize  # noqa: E402
 
 MIGRATIONS_DIR = Path(str(resource_files("tenno_ledger.migrations")))
 
@@ -37,6 +45,32 @@ def conn(tmp_path: Path):
     apply_migrations(connection, MIGRATIONS_DIR, tmp_path / "backups")
     yield connection
     connection.close()
+
+
+@pytest.fixture(scope="session")
+def demo_catalog_path(tmp_path_factory) -> Path:
+    """A small catalog file built from the checked-in source fixtures."""
+    root = Path(__file__).resolve().parents[1]
+    fixtures = root / "tests" / "fixtures" / "raw"
+    de_records, wiki_records = load_records(fixtures)
+    candidate = build_catalog_candidate(
+        de_records,
+        wiki_records,
+        load_overrides(root / "tenno_ledger" / "resources" / "catalog-overrides.json"),
+        load_source_metadata(fixtures),
+    )
+    path = tmp_path_factory.mktemp("catalog") / "catalog-v1.json"
+    path.write_text(serialize(candidate.snapshot), encoding="utf-8")
+    return path
+
+
+@pytest.fixture
+def demo_catalog(demo_catalog_path, monkeypatch) -> Path:
+    """Start the application with the demo catalog instead of the built one."""
+    monkeypatch.setattr(
+        catalog_service, "BUNDLED_SNAPSHOT_PATH", str(demo_catalog_path)
+    )
+    return demo_catalog_path
 
 
 @pytest.fixture

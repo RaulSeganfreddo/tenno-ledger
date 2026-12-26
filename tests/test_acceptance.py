@@ -1,6 +1,6 @@
-"""Acceptance tests for the v0.1 criteria in docs/plan.md.
+"""Acceptance tests for the release criteria.
 
-These cover the behaviours the roadmap calls out explicitly: offline
+These cover the behaviours the application promises: offline
 startup, profile persistence across restarts, personal rows surviving a
 newer bundled snapshot, and truthful Mastery terminology on every UI
 surface. They complement the focused unit and GUI suites.
@@ -59,9 +59,9 @@ DISCLAIMERS = (
 
 
 def test_starts_and_stays_usable_without_network(
-    qtbot, qt_config_env, monkeypatch
+    qtbot, qt_config_env, demo_catalog, monkeypatch
 ) -> None:
-    """AC1: the application runs with networking disabled."""
+    """The application runs with networking disabled."""
 
     def blocked(*args, **kwargs):
         raise AssertionError("runtime network access was attempted")
@@ -95,8 +95,8 @@ def test_starts_and_stays_usable_without_network(
         result.connection.close()
 
 
-def test_profile_survives_close_and_reopen(qt_config_env) -> None:
-    """AC2: a populated profile is reopened without data loss."""
+def test_profile_survives_close_and_reopen(qt_config_env, demo_catalog) -> None:
+    """A populated profile is reopened without data loss."""
     first = bootstrap(config.data_dir(), config.backups_dir())
     try:
         rows = catalog_overview(first.connection)
@@ -153,7 +153,7 @@ def _snapshot_text(items) -> str:
 
 
 def test_newer_snapshot_leaves_personal_rows_byte_identical(conn) -> None:
-    """AC4: an upgrade cannot alter personal-progress rows."""
+    """An upgrade cannot alter personal-progress rows."""
     install_sample_catalog(conn)
     seed_progress(conn)
     add_unresolved(conn, name="Ghost")
@@ -249,7 +249,7 @@ def _assert_no_mastery_claims(texts) -> None:
 def test_no_ui_surface_claims_account_mastery(
     qtbot, conn, tmp_path, qt_config_env
 ) -> None:
-    """AC8: only the documented, disclaimed totals are shown anywhere."""
+    """Only the documented, disclaimed totals are shown anywhere."""
     install_sample_catalog(conn)
     seed_progress(conn)
     add_unresolved(conn)
@@ -267,9 +267,9 @@ def test_no_ui_surface_claims_account_mastery(
 
 
 def test_log_text_never_claims_account_mastery(
-    qt_config_env, monkeypatch
+    qt_config_env, demo_catalog, monkeypatch
 ) -> None:
-    """AC8 also covers the log file written by the application."""
+    """The same rule covers the log file written by the application."""
     import logging
 
     from tenno_ledger import app as app_module
@@ -300,7 +300,7 @@ def test_log_text_never_claims_account_mastery(
 
 
 def test_mastery_claim_detector_is_not_vacuous() -> None:
-    """The AC8 scan must actually reject a violating string."""
+    """The terminology scan must actually reject a violating string."""
     with pytest.raises(AssertionError, match="untruthful"):
         _assert_no_mastery_claims(["Account Mastery: 1,234,567"])
     with pytest.raises(AssertionError, match="untruthful"):

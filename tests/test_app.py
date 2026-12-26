@@ -11,18 +11,8 @@ from tenno_ledger.services.catalog import InvalidSnapshotError
 from tenno_ledger.snapshot import deserialize_snapshot
 
 
-def bundled_item_count() -> int:
-    """How many items the shipped snapshot contains.
-
-    Reads the resource directly so a test can point the installer at a
-    missing path without changing the expected count.
-    """
-    import importlib.resources
-
-    resource = importlib.resources.files("tenno_ledger").joinpath(
-        "resources/catalog-v1.json"
-    )
-    return len(deserialize_snapshot(resource.read_text(encoding="utf-8")).items)
+def item_count(catalog_path: Path) -> int:
+    return len(deserialize_snapshot(catalog_path.read_text(encoding="utf-8")).items)
 
 
 def test_parse_args_version_exits_cleanly() -> None:
@@ -31,14 +21,14 @@ def test_parse_args_version_exits_cleanly() -> None:
     assert excinfo.value.code == 0
 
 
-def test_bootstrap_installs_bundled_catalog(tmp_path: Path) -> None:
+def test_bootstrap_installs_bundled_catalog(tmp_path: Path, demo_catalog) -> None:
     result = bootstrap(tmp_path / "data", tmp_path / "backups")
     try:
         assert result.catalog_warning is None
         count = result.connection.execute(
             "SELECT COUNT(*) AS n FROM catalog_items WHERE is_active = 1"
         ).fetchone()["n"]
-        assert count == bundled_item_count()
+        assert count == item_count(demo_catalog)
         snapshots = result.connection.execute(
             "SELECT COUNT(*) AS n FROM catalog_snapshots"
         ).fetchone()["n"]
@@ -64,7 +54,7 @@ def test_bootstrap_fails_when_no_valid_catalog_can_be_installed(
 
 
 def test_bootstrap_keeps_existing_catalog_and_warns(
-    tmp_path: Path, monkeypatch
+    tmp_path: Path, monkeypatch, demo_catalog
 ) -> None:
     first = bootstrap(tmp_path / "data", tmp_path / "backups")
     first.connection.close()
@@ -80,7 +70,7 @@ def test_bootstrap_keeps_existing_catalog_and_warns(
         count = second.connection.execute(
             "SELECT COUNT(*) AS n FROM catalog_items WHERE is_active = 1"
         ).fetchone()["n"]
-        assert count == bundled_item_count()
+        assert count == item_count(demo_catalog)
         progress_count = second.connection.execute(
             "SELECT COUNT(*) AS n FROM user_item_progress"
         ).fetchone()["n"]
@@ -96,12 +86,12 @@ def test_bootstrap_reports_recoverable_error_when_snapshot_is_missing(
     monkeypatch.setattr(
         catalog_service, "BUNDLED_SNAPSHOT_PATH", "resources/does-not-exist.json"
     )
-    with pytest.raises(StartupError, match="no valid catalog"):
+    with pytest.raises(StartupError, match="no valid catalog.*fetch_sources.py"):
         bootstrap(tmp_path / "data", tmp_path / "backups")
 
 
 def test_bootstrap_warns_when_snapshot_missing_but_catalog_exists(
-    tmp_path: Path, monkeypatch
+    tmp_path: Path, monkeypatch, demo_catalog
 ) -> None:
     first = bootstrap(tmp_path / "data", tmp_path / "backups")
     first.connection.close()
@@ -114,6 +104,6 @@ def test_bootstrap_warns_when_snapshot_missing_but_catalog_exists(
         count = second.connection.execute(
             "SELECT COUNT(*) AS n FROM catalog_items WHERE is_active = 1"
         ).fetchone()["n"]
-        assert count == bundled_item_count()
+        assert count == item_count(demo_catalog)
     finally:
         second.connection.close()

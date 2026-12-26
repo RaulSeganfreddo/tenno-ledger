@@ -13,7 +13,6 @@ from tenno_ledger.models import (
     SourceReference,
 )
 from tenno_ledger.snapshot import (
-    SCHEMA_VERSION,
     ReductionReview,
     Snapshot,
     SnapshotParseError,
@@ -26,6 +25,8 @@ from tenno_ledger.snapshot import (
 )
 from tenno_ledger.data.fixtures import load_records, load_source_metadata
 from tenno_ledger.data.normalize import match_records, normalize_item
+
+from catalog_helpers import needs_built_catalog
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "raw"
 
@@ -97,8 +98,9 @@ def test_fixture_pipeline_snapshot_deserializes() -> None:
     assert validate_snapshot(parsed) == ()
 
 
+@needs_built_catalog
 def test_bundled_resource_parses_and_validates() -> None:
-    """The shipped catalog must be the full one, not the demo fixtures."""
+    """The built catalog must be the full one, not the demo fixtures."""
     import importlib.resources
 
     resource = importlib.resources.files("tenno_ledger").joinpath(
@@ -106,7 +108,7 @@ def test_bundled_resource_parses_and_validates() -> None:
     )
     snapshot = deserialize_snapshot(resource.read_text(encoding="utf-8"))
     assert validate_snapshot(snapshot) == ()
-    # Guards against regenerating the shipped catalog from the small
+    # Guards against building the application's catalog from the small
     # checked-in fixtures: the real catalog covers the whole game.
     assert len(snapshot.items) >= 500
     categories = {item.category for item in snapshot.items}

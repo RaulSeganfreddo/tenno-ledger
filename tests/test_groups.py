@@ -16,6 +16,7 @@ from tenno_ledger.groups import (
 )
 from tenno_ledger.services.catalog import install_bundled_catalog
 
+from catalog_helpers import needs_built_catalog
 from ui_helpers import (
     GHOST,
     ITEM_ALPHA,
@@ -35,6 +36,7 @@ def seeded(conn):
     return conn
 
 
+@needs_built_catalog
 def test_every_bundled_item_has_a_named_group(conn) -> None:
     """A new catalog category must get a label, not end up in Other."""
     install_bundled_catalog(conn)

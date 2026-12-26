@@ -2,7 +2,6 @@ import pytest
 
 from tenno_ledger.mastery import (
     RULE_FORMA_UNLOCK_CAP,
-    RULE_GILDING_GATE,
     RULE_NEGATIVE_FORMA_COUNT,
     RULE_RANK_OUT_OF_RANGE,
     RULE_UNCOUNTED_ITEM_CREDITED,

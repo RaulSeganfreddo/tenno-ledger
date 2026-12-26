@@ -1,6 +1,6 @@
 """Shared seeding helpers for GUI and overview tests.
 
-The sample catalog mirrors the data-contract policy table:
+The sample catalog covers every kind of Mastery policy:
 weapons 30x100, Warframes 30x200, rank-40 weapon 40x100
 (forma_plus_two), gilding-gated modular item 30x100 (gilded), and one
 uncounted entry with kind "none".

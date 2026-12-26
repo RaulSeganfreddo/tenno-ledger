@@ -32,7 +32,7 @@ class CatalogError(Exception):
 
 
 class InvalidSnapshotError(CatalogError):
-    """The snapshot candidate is malformed or violates the contract."""
+    """The snapshot candidate is malformed or breaks a validation rule."""
 
 
 class CatalogConflictError(CatalogError):
@@ -86,8 +86,9 @@ def load_bundled_snapshot_text() -> str:
         return resource.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
         raise BundledSnapshotMissing(
-            f"the bundled catalog snapshot {BUNDLED_SNAPSHOT_PATH} is missing "
-            f"or unreadable ({exc}); build it with tools/build_catalog.py"
+            f"the catalog file {BUNDLED_SNAPSHOT_PATH} is missing or "
+            f"unreadable ({exc}). Build it with tools/fetch_sources.py and "
+            "tools/build_catalog.py, as the README explains"
         ) from exc
 
 

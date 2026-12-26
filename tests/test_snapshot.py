@@ -1,7 +1,6 @@
 import json
 from pathlib import Path
 
-import pytest
 
 from tenno_ledger.data.fixtures import load_records, load_source_metadata
 from tenno_ledger.data.normalize import match_records, normalize_item
@@ -18,7 +17,6 @@ from tenno_ledger.snapshot import (
     SCHEMA_VERSION,
     Snapshot,
     SnapshotRule,
-    SnapshotViolation,
     SourceMetadata,
     build_snapshot,
     item_to_dict,
