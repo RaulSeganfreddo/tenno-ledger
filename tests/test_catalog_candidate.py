@@ -15,8 +15,9 @@ from tenno_ledger.data.normalize import (
     build_catalog_candidate,
 )
 from tenno_ledger.data.overrides import load_overrides
-from tenno_ledger.data.public_export import DeRecord
+from tenno_ledger.data.public_export import DeRecord, parse_record
 from tenno_ledger.data.source_cache import load_records as load_cached_records
+from tenno_ledger.data.wiki import WikiRecord
 from tenno_ledger.models import CreditGate, MasteryKind, MasteryPolicy, RankUnlock
 from tenno_ledger.snapshot import SnapshotRule, validate_snapshot
 
@@ -128,6 +129,72 @@ def test_reviewed_item_that_a_source_now_ships_blocks_the_build(
             dataclasses.replace(overrides, reviewed_items=(stale,)),
             cached.sources,
         )
+
+
+MANDONEL = parse_record(
+    {
+        "uniqueName": (
+            "/Lotus/Weapons/Tenno/Archwing/Primary/TnConcreteArchgun/"
+            "TnConcreteArchgunWeapon"
+        ),
+        "name": "Mandonel",
+        "masteryReq": 10,
+        "productCategory": "SpaceGuns",
+    }
+)
+
+
+def candidate_with(de: DeRecord, *wiki: WikiRecord):
+    de_records, wiki_records = load_records(FIXTURES)
+    return build_catalog_candidate(
+        [*de_records, de],
+        [*wiki_records, *wiki],
+        load_overrides(OVERRIDES_PATH),
+        load_source_metadata(FIXTURES),
+        generated_at=GENERATED_AT,
+    )
+
+
+def test_record_the_wiki_does_not_identify_uses_its_reviewed_rank() -> None:
+    items = candidate_with(MANDONEL).snapshot.items
+    mandonel = next(item for item in items if item.name == "Mandonel")
+    assert (mandonel.category, mandonel.subcategory) == ("archwing_weapon", "archgun")
+    assert mandonel.is_mastery_counted
+    assert mandonel.mastery_requirement == 10
+    assert mandonel.mastery_policy == MasteryPolicy(
+        MasteryKind.PER_RANK, 30, 100, CreditGate.NONE, RankUnlock.FIXED
+    )
+    assert mandonel.wiki_page == "https://wiki.warframe.com/w/Mandonel"
+    # Only the rank is reviewed; the rest comes from the DE record.
+    assert {key: ref.source for key, ref in mandonel.provenance.items()} == {
+        "name": "de",
+        "category": "de",
+        "mastery_requirement": "de",
+        "mastery_policy": "reviewed",
+    }
+
+
+def test_wiki_entry_for_an_unlinked_record_blocks_the_build() -> None:
+    """The reviewed entry must go once the Wiki identifies the item."""
+    wiki = WikiRecord(
+        internal_name=MANDONEL.unique_name,
+        name="Mandonel",
+        link="Mandonel",
+        family="Mandonel",
+        class_="Archgun",
+        slot="Archgun",
+        type=None,
+        mastery=10,
+        max_rank=30,
+    )
+    with pytest.raises(RecordNormalizationError, match="unlinked_de_records"):
+        candidate_with(MANDONEL, wiki)
+
+
+def test_reviewed_rank_that_contradicts_the_source_blocks_the_build() -> None:
+    changed = dataclasses.replace(MANDONEL, max_level_cap=40)
+    with pytest.raises(RecordNormalizationError, match="maxLevelCap 40"):
+        candidate_with(changed)
 
 
 def test_duplicate_de_records_raise_their_conflicts(tmp_path: Path) -> None:

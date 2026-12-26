@@ -26,7 +26,7 @@ from tenno_ledger.data.normalize import (  # noqa: E402
     NormalizationError,
     UncountedDisposition,
     apply_aliases,
-    component_family,
+    can_build_without_wiki,
     dedupe_de_records,
     dedupe_wiki_records,
     disposition_for,
@@ -131,10 +131,9 @@ def build_report(cache_dir: Path) -> dict:
             record_exclusion(de, disposition)
             seen_unmatched.add(de.unique_name)
             continue
-        # A reviewed component family can carry an item with no wiki
-        # entry at all (the K-Drive boards), so try to build it.
-        family = component_family(de, overrides)
-        if family is None or family.mastery_component_marker not in de.unique_name:
+        # A reviewed rule can carry an item with no matching wiki entry
+        # (the K-Drive boards, the Mandonel), so try to build it.
+        if not can_build_without_wiki(de, overrides):
             continue
         try:
             item = normalize_item(

@@ -180,6 +180,15 @@
       "evidence": "https://wiki.warframe.com/w/Mastery_Rank"
     }
   ],
+  "unlinked_de_records": [
+    {
+      "de_external_id": "/Lotus/Weapons/Tenno/Archwing/Primary/TnConcreteArchgun/TnConcreteArchgunWeapon",
+      "max_rank": 30,
+      "wiki_page": "https://wiki.warframe.com/w/Mandonel",
+      "reason": "The Mandonel is an Archgun like any other, but its Wiki entries have no InternalName, so they cannot be matched to this record. The Wiki gives its maximum rank as 30 and counts it once for Mastery: only the Atmosphere entry carries _IgnoreInMasteryCount.",
+      "evidence": "https://wiki.warframe.com/w/Mandonel ; https://wiki.warframe.com/w/Module:Weapons/data/archwing"
+    }
+  ],
   "excluded_de_records": [
     {
       "de_external_id": "/Lotus/Powersuits/SiriusOrion/OrionSuit",
@@ -190,11 +199,6 @@
       "de_external_id": "/Lotus/Weapons/Tenno/Grimoire/TnDoppelgangerGrimoire",
       "reason": "The Grimoire is in the catalog as /Lotus/Weapons/Tenno/Grimoire/TnGrimoire, the record the Wiki describes. This second record has the same name, another slot, and no Wiki entry, so it is excluded rather than counted twice.",
       "evidence": "https://wiki.warframe.com/w/Grimoire"
-    },
-    {
-      "de_external_id": "/Lotus/Weapons/Tenno/Archwing/Primary/TnConcreteArchgun/TnConcreteArchgunWeapon",
-      "reason": "Coverage gap: the Wiki archwing module lists Mandonel entries without any InternalName, so no structured identity exists to match this DE record. Excluded rather than matched by display name.",
-      "evidence": "https://wiki.warframe.com/w/Mandonel"
     }
   ],
   "uncounted_de_records": [

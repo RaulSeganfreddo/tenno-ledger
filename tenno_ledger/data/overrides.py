@@ -146,6 +146,23 @@ class ReviewedItem:
 
 
 @dataclass(frozen=True)
+class UnlinkedRecord:
+    """A DE record whose Wiki entry does not carry its identifier.
+
+    The two can then not be matched, and the Public Export alone does not
+    state the maximum rank. Only that value is reviewed; everything else
+    comes from the DE record. When the Wiki adds the identifier, the build
+    fails so that this entry gets removed.
+    """
+
+    de_external_id: str
+    max_rank: int
+    reason: str
+    evidence: str
+    wiki_page: str | None = None
+
+
+@dataclass(frozen=True)
 class Overrides:
     aliases: tuple[Alias, ...] = ()
     mastery_requirement_overrides: tuple[MasteryRequirementOverride, ...] = ()
@@ -160,6 +177,7 @@ class Overrides:
     excluded_wiki_entries: tuple[WikiEntryExclusion, ...] = ()
     gilded_companion_types: tuple[CompanionGildingType, ...] = ()
     reviewed_items: tuple[ReviewedItem, ...] = ()
+    unlinked_de_records: tuple[UnlinkedRecord, ...] = ()
 
     def gilded_types(self) -> frozenset[str]:
         return frozenset(entry.wiki_type.upper() for entry in self.gilded_companion_types)
@@ -294,6 +312,16 @@ def load_overrides(path: Path) -> Overrides:
         )
         for item in data.get("reviewed_items", [])
     )
+    unlinked_de_records = tuple(
+        UnlinkedRecord(
+            de_external_id=item["de_external_id"],
+            max_rank=item["max_rank"],
+            reason=item["reason"],
+            evidence=item["evidence"],
+            wiki_page=item.get("wiki_page"),
+        )
+        for item in data.get("unlinked_de_records", [])
+    )
     return Overrides(
         aliases=aliases,
         mastery_requirement_overrides=mastery_requirement_overrides,
@@ -308,4 +336,5 @@ def load_overrides(path: Path) -> Overrides:
         excluded_wiki_entries=excluded_wiki_entries,
         gilded_companion_types=gilded_companion_types,
         reviewed_items=reviewed_items,
+        unlinked_de_records=unlinked_de_records,
     )

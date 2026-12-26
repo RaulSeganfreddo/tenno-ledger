@@ -11,7 +11,7 @@ closest to done. Your progress stays on your computer.
 *The progress in these screenshots is made up.*
 
 - Covers every kind of equipment that gives Mastery, including rank-40 weapons,
-  modular equipment, and the Plexus: 827 items as of December 2026.
+  modular equipment, and the Plexus: 828 items as of December 2026.
 - Imports your ranks from a saved copy of your Warframe profile.
 - Edits can be undone until you close the application. Progress can be exported
   and restored as JSON.
@@ -118,8 +118,6 @@ shown after the import. Settings lists both folders.
   give Mastery, so the total is not your account Mastery and does not tell you
   how far the next Mastery Rank is.
 - It does not know whether an item can currently be obtained.
-- The Mandonel is missing, because the Wiki data does not link it to the game
-  data yet.
 
 ## Development
 

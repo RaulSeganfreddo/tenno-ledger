@@ -7,6 +7,7 @@ from tenno_ledger.data.overrides import (
     ComponentFamily,
     Overrides,
     ReviewedItem,
+    UnlinkedRecord,
 )
 from tenno_ledger.data.public_export import DeRecord
 from tenno_ledger.data.wiki import WikiRecord
@@ -299,6 +300,22 @@ def component_family(de: DeRecord, overrides: Overrides) -> ComponentFamily | No
     return None
 
 
+def unlinked_record(de: DeRecord, overrides: Overrides) -> UnlinkedRecord | None:
+    """The reviewed entry for a DE record the Wiki does not identify."""
+    for record in overrides.unlinked_de_records:
+        if de.unique_name == record.de_external_id:
+            return record
+    return None
+
+
+def can_build_without_wiki(de: DeRecord, overrides: Overrides) -> bool:
+    """Whether a reviewed rule covers this DE record without a Wiki entry."""
+    if unlinked_record(de, overrides) is not None:
+        return True
+    family = component_family(de, overrides)
+    return family is not None and family.mastery_component_marker in de.unique_name
+
+
 def disposition_for(
     de: DeRecord | None,
     wiki: WikiRecord | None,
@@ -374,6 +391,12 @@ def normalize_item(
     for override in reviews.counted_overrides:
         if de.unique_name == override.de_external_id:
             uncounted = False
+    unlinked = unlinked_record(de, reviews)
+    if unlinked is not None and wiki is not None:
+        raise ConflictingSourceValues(
+            f"{de.unique_name} now has a Wiki entry; remove it from "
+            f"unlinked_de_records"
+        )
     family = component_family(de, reviews)
     if family is not None:
         # A reviewed component family supplies the policy and the rank
@@ -397,7 +420,10 @@ def normalize_item(
             and wiki.type.upper() in reviews.gilded_types()
         ):
             gate = CreditGate.GILDED
-        max_rank = _resolve_max_rank(de, wiki, category)
+        if unlinked is not None:
+            max_rank = _reviewed_max_rank(de, unlinked)
+        else:
+            max_rank = _resolve_max_rank(de, wiki, category)
     for override in reviews.credit_gate_overrides:
         if de.unique_name == override.de_external_id:
             gate = CreditGate(override.credit_gate)
@@ -446,6 +472,10 @@ def normalize_item(
         provenance["mastery_policy"] = SourceReference(
             "reviewed", f"family:{family.name}"
         )
+    elif unlinked is not None:
+        provenance["mastery_policy"] = SourceReference(
+            "reviewed", f"record:{override_id}"
+        )
     elif wiki is not None and wiki.max_rank is not None:
         provenance["mastery_policy"] = SourceReference("wiki", wiki.internal_name)
     elif de.max_level_cap is not None:
@@ -457,6 +487,8 @@ def normalize_item(
         if wiki is not None and wiki.link
         else None
     )
+    if unlinked is not None:
+        wiki_page = unlinked.wiki_page
     return CatalogItem(
         id=f"de:{de.unique_name}",
         name=_clean_display_name(de.name),
@@ -579,6 +611,15 @@ def _resolve_max_rank(de: DeRecord, wiki: WikiRecord | None, category: str) -> i
     if category == "companion":
         return COMPANION_MAX_RANK
     raise MissingRankData(de.unique_name)
+
+
+def _reviewed_max_rank(de: DeRecord, record: UnlinkedRecord) -> int:
+    if de.max_level_cap is not None and de.max_level_cap != record.max_rank:
+        raise ConflictingSourceValues(
+            f"{de.unique_name}: DE maxLevelCap {de.max_level_cap} "
+            f"vs reviewed max_rank {record.max_rank}"
+        )
+    return record.max_rank
 
 
 def _resolve_mastery_requirement(
@@ -736,8 +777,7 @@ def build_catalog_candidate(
         if isinstance(disposition, ExcludedDisposition):
             excluded_count += 1
             continue
-        family = component_family(de, overrides)
-        if family is None or family.mastery_component_marker not in de.unique_name:
+        if not can_build_without_wiki(de, overrides):
             unclassified.append(f"{de.name} ({de.unique_name})")
             continue
         build(de, None)
