@@ -8,8 +8,6 @@ from tenno_ledger.models import (
     ExternalId,
     MasteryKind,
     MasteryPolicy,
-    MasterySource,
-    MasterySourceKind,
     RankUnlock,
     SourceReference,
 )
@@ -28,6 +26,17 @@ from tenno_ledger.snapshot import (
     SourceMetadata,
     build_snapshot,
     serialize,
+)
+
+from source_helpers import (
+    JUNCTION,
+    NODE,
+    catalog_text,
+    install_source_catalog,
+    make_source,
+    personal_rows,
+    sample_sources,
+    seed_source_progress,
 )
 
 ITEM_X = "de:/Lotus/Items/X"
@@ -454,37 +463,214 @@ def test_missing_bundled_snapshot_is_a_catalog_error(conn, monkeypatch) -> None:
         install_bundled_catalog(conn)
 
 
-def test_mastery_sources_are_not_installed_and_progress_is_untouched(conn) -> None:
-    source = MasterySource(
-        id="de:SolNode1",
-        kind=MasterySourceKind.NODE,
-        name="Alpha",
-        group="Earth",
-        max_level=1,
-        points_per_level=24,
-        external_ids=(ExternalId("de", "SolNode1"),),
-        provenance={"name": SourceReference("wiki", "SolNode1")},
-    )
-    snapshot = build_snapshot(
-        [make_item(ITEM_X, name="X")],
-        [SourceMetadata("de-public-export", "", "r1", "2026-08-26T00:00:00Z", "a")],
-        generated_at="2026-08-26T12:00:00Z",
-        mastery_sources=[source],
-    )
-    seed_progress(conn)
-    before = progress_snapshot(conn)
-
-    result = install_bundled_catalog(conn, snapshot_text=serialize(snapshot))
-
-    assert result.diff.added == (ITEM_X,)
-    assert progress_snapshot(conn) == before
-    ids = [row["id"] for row in conn.execute("SELECT id FROM catalog_items")]
-    assert ids == [ITEM_X]
-
-
 def test_version_1_snapshot_is_refused_for_its_version(conn) -> None:
     payload = json.loads(snapshot_text([make_item(ITEM_X)]))
     payload["schema_version"] = 1
     del payload["mastery_sources"]
     with pytest.raises(InvalidSnapshotError, match="schema_version 1, expected 2"):
         install_bundled_catalog(conn, snapshot_text=json.dumps(payload))
+
+
+# --- Mastery sources ---------------------------------------------------------
+
+
+def source_rows(conn) -> dict[str, tuple]:
+    return {
+        row["id"]: (row["name"], row["points_per_level"], row["is_active"])
+        for row in conn.execute("SELECT * FROM mastery_sources")
+    }
+
+
+def bulk_sources(count: int) -> list:
+    return [make_source(f"Bulk{index:04d}") for index in range(count)]
+
+
+def test_first_install_stores_the_sources(conn) -> None:
+    result = install_source_catalog(conn)
+    ids = sorted(source.id for source in sample_sources())
+    assert result.source_diff.added == tuple(ids)
+    row = conn.execute(
+        "SELECT * FROM mastery_sources WHERE id = 'de:LPS_PILOTING'"
+    ).fetchone()
+    assert (row["kind"], row["name"], row["group_name"]) == (
+        "intrinsic",
+        "Piloting",
+        "Railjack",
+    )
+    assert (row["max_level"], row["points_per_level"], row["is_active"]) == (
+        10,
+        1500,
+        1,
+    )
+    assert row["first_seen_snapshot"] == result.sha256
+    assert row["last_seen_snapshot"] == result.sha256
+    aliases = conn.execute(
+        "SELECT external_id FROM mastery_source_external_ids "
+        "WHERE source_id = 'de:ErisToSednaJunction' ORDER BY external_id"
+    ).fetchall()
+    assert [row["external_id"] for row in aliases] == [
+        "ErisToSednaJunction",
+        "PlutoToSednaJunction",
+    ]
+
+
+def test_source_upgrade_changes_tombstones_and_reactivates(conn) -> None:
+    first = install_source_catalog(
+        conn, [make_source("A"), make_source("B"), make_source("C")]
+    )
+    second = install_source_catalog(
+        conn, [make_source("A", points=30), make_source("C"), make_source("D")]
+    )
+    diff = second.source_diff
+    assert (diff.added, diff.changed, diff.inactive, diff.unchanged) == (
+        ("de:D",),
+        ("de:A",),
+        ("de:B",),
+        ("de:C",),
+    )
+    assert source_rows(conn)["de:A"] == ("A", 30, 1)
+    assert source_rows(conn)["de:B"] == ("B", 24, 0)
+    seen = {
+        row["id"]: (row["first_seen_snapshot"], row["last_seen_snapshot"])
+        for row in conn.execute("SELECT * FROM mastery_sources")
+    }
+    assert seen["de:B"] == (first.sha256, first.sha256)
+    assert seen["de:C"] == (first.sha256, second.sha256)
+    third = install_source_catalog(
+        conn, [make_source("A", points=30), make_source("B"), make_source("C")]
+    )
+    assert third.source_diff.reactivated == ("de:B",)
+    assert third.source_diff.inactive == ("de:D",)
+    assert source_rows(conn)["de:B"] == ("B", 24, 1)
+
+
+def test_reinstalling_the_same_sources_changes_nothing(conn) -> None:
+    install_source_catalog(conn)
+    before = source_rows(conn)
+    assert install_source_catalog(conn).skipped is True
+    conn.execute("DELETE FROM catalog_snapshots")
+    again = install_source_catalog(conn)
+    diff = again.source_diff
+    assert (diff.added, diff.changed, diff.reactivated, diff.inactive) == (
+        (),
+        (),
+        (),
+        (),
+    )
+    assert len(diff.unchanged) == len(sample_sources())
+    assert source_rows(conn) == before
+
+
+def test_source_rekey_is_a_conflict_and_installs_nothing(conn) -> None:
+    install_source_catalog(conn, [make_source("A", aliases=("Old",))])
+    before = source_rows(conn)
+    with pytest.raises(CatalogConflictError, match="already owned by de:A"):
+        install_source_catalog(conn, [make_source("Old")], items=bulk_items(1))
+    assert source_rows(conn) == before
+    assert conn.execute("SELECT COUNT(*) FROM catalog_items").fetchone()[0] == 5
+
+
+def test_large_source_reduction_needs_its_own_acknowledgement(conn) -> None:
+    install_source_catalog(conn, bulk_sources(30))
+    for review in (None, ReductionReview("Reviewed items only", removed_items=20)):
+        with pytest.raises(CatalogReductionError, match="Mastery sources"):
+            install_source_catalog(conn, bulk_sources(10), review=review)
+    with pytest.raises(CatalogReductionError, match="stale"):
+        install_source_catalog(
+            conn,
+            bulk_sources(10),
+            review=ReductionReview("Older plan", 0, removed_sources=5),
+        )
+    assert sum(row[2] for row in source_rows(conn).values()) == 30
+    result = install_source_catalog(
+        conn,
+        bulk_sources(10),
+        review=ReductionReview("Reviewed", 0, removed_sources=20),
+    )
+    assert len(result.source_diff.inactive) == 20
+    assert len(source_rows(conn)) == 30
+
+
+def test_source_acknowledgement_does_not_cover_items(conn) -> None:
+    install_source_catalog(conn, items=bulk_items(30))
+    with pytest.raises(CatalogReductionError, match="0 removed items"):
+        install_source_catalog(
+            conn,
+            items=bulk_items(10),
+            review=ReductionReview("Wrong kind", 0, removed_sources=20),
+        )
+
+
+@pytest.mark.parametrize("writer", ["_write_source_rows", "_record_snapshot"])
+def test_failure_after_the_items_rolls_back_the_whole_candidate(
+    conn, monkeypatch, writer: str
+) -> None:
+    install_source_catalog(conn)
+    seed_source_progress(conn)
+    before = (personal_rows(conn), source_rows(conn))
+    items = conn.execute("SELECT * FROM catalog_items ORDER BY id").fetchall()
+
+    real = getattr(catalog_module, writer)
+
+    def fail_after_writing(*args):
+        real(*args)
+        raise RuntimeError("apply failure")
+
+    monkeypatch.setattr(catalog_module, writer, fail_after_writing)
+    with pytest.raises(RuntimeError):
+        install_source_catalog(
+            conn, [make_source("New")], items=bulk_items(1)
+        )
+    assert (personal_rows(conn), source_rows(conn)) == before
+    after = conn.execute("SELECT * FROM catalog_items ORDER BY id").fetchall()
+    assert [tuple(row) for row in after] == [tuple(row) for row in items]
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    ["success", "tombstone", "invalid", "conflict", "reduction", "failure"],
+)
+def test_catalog_outcomes_never_write_personal_tables(
+    conn, monkeypatch, scenario: str
+) -> None:
+    install_source_catalog(conn, sample_sources() + bulk_sources(30))
+    seed_progress(conn)
+    seed_source_progress(conn)
+    before = personal_rows(conn)
+    if scenario == "success":
+        install_source_catalog(
+            conn, sample_sources() + bulk_sources(31)
+        )
+    elif scenario == "tombstone":
+        install_source_catalog(
+            conn,
+            [make_source("Other")],
+            review=ReductionReview(
+                "All gone", 0, removed_sources=len(sample_sources()) + 30
+            ),
+        )
+        assert source_rows(conn)[NODE][2] == 0
+        assert source_rows(conn)[JUNCTION][2] == 0
+    elif scenario == "invalid":
+        with pytest.raises(InvalidSnapshotError):
+            install_bundled_catalog(
+                conn,
+                snapshot_text=catalog_text([make_source("A", points=10**7)]),
+            )
+    elif scenario == "conflict":
+        with pytest.raises(CatalogConflictError):
+            install_source_catalog(conn, [make_source("X", aliases=("SolNode1",))])
+    elif scenario == "reduction":
+        with pytest.raises(CatalogReductionError):
+            install_source_catalog(conn, [])
+    else:
+        monkeypatch.setattr(
+            catalog_module,
+            "_write_source_rows",
+            lambda *args: (_ for _ in ()).throw(RuntimeError("apply failure")),
+        )
+        with pytest.raises(RuntimeError):
+            install_source_catalog(
+                conn, sample_sources() + bulk_sources(31)
+            )
+    assert personal_rows(conn) == before

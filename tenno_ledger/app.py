@@ -92,7 +92,8 @@ def bootstrap(data_dir: Path, backups_dir: Path) -> BootstrapResult:
                 "The bundled catalog could not be installed and no valid "
                 f"catalog is installed yet: {exc}"
             ) from exc
-    except DatabaseError as exc:
+    except (DatabaseError, OSError) as exc:
+        # OSError: the backup before a migration could not be written.
         connection.close()
         raise StartupError(
             "The database could not be prepared for this session: "

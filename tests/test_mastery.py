@@ -2,8 +2,10 @@ import pytest
 
 from tenno_ledger.mastery import (
     RULE_FORMA_UNLOCK_CAP,
+    RULE_LEVEL_OUT_OF_RANGE,
     RULE_NEGATIVE_FORMA_COUNT,
     RULE_RANK_OUT_OF_RANGE,
+    RULE_STEEL_PATH,
     RULE_UNCOUNTED_ITEM_CREDITED,
     credited_rank_from_affinity,
     earned_mastery,
@@ -11,9 +13,20 @@ from tenno_ledger.mastery import (
     maximum_mastery,
     minimum_forma_count,
     progress_violations,
+    rank_for_points,
+    rank_threshold,
     remaining_mastery,
+    source_earned,
+    source_maximum,
+    source_violations,
 )
-from tenno_ledger.models import CreditGate, MasteryKind, MasteryPolicy, RankUnlock
+from tenno_ledger.models import (
+    CreditGate,
+    MasteryKind,
+    MasteryPolicy,
+    MasterySourceKind,
+    RankUnlock,
+)
 
 
 def weapon_policy(
@@ -199,3 +212,62 @@ def test_affinity_without_a_reviewed_rule_has_no_rank() -> None:
         MasteryKind.NONE, 0, 0, CreditGate.NONE, RankUnlock.FIXED
     )
     assert credited_rank_from_affinity(uncounted, 10**6) is None
+
+
+@pytest.mark.parametrize(
+    ("rank", "points"),
+    [
+        (0, 0),
+        (1, 2_500),
+        (20, 1_000_000),
+        (21, 1_102_500),
+        (30, 2_250_000),
+        (31, 2_397_500),
+        (32, 2_545_000),
+    ],
+)
+def test_rank_thresholds_and_their_boundaries(rank: int, points: int) -> None:
+    assert rank_threshold(rank) == points
+    assert rank_for_points(points) == rank
+    assert rank_for_points(points + 1) == rank
+    if rank:
+        assert rank_for_points(points - 1) == rank - 1
+
+
+@pytest.mark.parametrize(
+    ("kind", "max_level", "points", "level", "steel_path", "earned", "maximum"),
+    [
+        (MasterySourceKind.NODE, 1, 24, 0, False, 0, 48),
+        (MasterySourceKind.NODE, 1, 24, 1, False, 24, 48),
+        (MasterySourceKind.NODE, 1, 24, 1, True, 48, 48),
+        (MasterySourceKind.JUNCTION, 1, 1000, 1, True, 2000, 2000),
+        (MasterySourceKind.INTRINSIC, 10, 1500, 7, False, 10_500, 15_000),
+        # Restored rows the catalog contradicts never earn more than it allows.
+        (MasterySourceKind.NODE, 1, 24, 5, True, 48, 48),
+        (MasterySourceKind.INTRINSIC, 10, 1500, 99, True, 15_000, 15_000),
+    ],
+)
+def test_source_mastery(
+    kind, max_level, points, level, steel_path, earned, maximum
+) -> None:
+    assert source_earned(kind, max_level, points, level, steel_path) == earned
+    assert source_maximum(kind, max_level, points) == maximum
+
+
+@pytest.mark.parametrize(
+    ("kind", "max_level", "level", "steel_path", "rules"),
+    [
+        (MasterySourceKind.NODE, 1, 0, False, []),
+        (MasterySourceKind.NODE, 1, 1, True, []),
+        (MasterySourceKind.INTRINSIC, 10, 10, False, []),
+        (MasterySourceKind.NODE, 1, 2, False, [RULE_LEVEL_OUT_OF_RANGE]),
+        (MasterySourceKind.INTRINSIC, 10, -1, False, [RULE_LEVEL_OUT_OF_RANGE]),
+        (MasterySourceKind.JUNCTION, 1, 0, True, [RULE_STEEL_PATH]),
+        (MasterySourceKind.INTRINSIC, 10, 3, True, [RULE_STEEL_PATH]),
+    ],
+)
+def test_source_progress_rules(kind, max_level, level, steel_path, rules) -> None:
+    violations = source_violations(
+        kind, max_level, level=level, steel_path=steel_path
+    )
+    assert [violation.rule for violation in violations] == rules

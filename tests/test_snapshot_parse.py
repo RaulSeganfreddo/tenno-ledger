@@ -367,3 +367,96 @@ def test_version_1_snapshot_is_reported_as_unsupported_version() -> None:
     assert [v.rule for v in validate_snapshot(snapshot)] == [
         SnapshotRule.SCHEMA_VERSION
     ]
+
+
+@pytest.mark.parametrize(
+    ("mutate", "field"),
+    [
+        (
+            lambda p: p["items"][0].__setitem__("mastery_requirement", 10**6 + 1),
+            "mastery_requirement",
+        ),
+        (
+            lambda p: p["items"][0]["mastery_policy"].__setitem__(
+                "max_rank", 2**63
+            ),
+            "max_rank",
+        ),
+        (
+            lambda p: p["items"][0]["mastery_policy"].__setitem__(
+                "points_per_rank", 10**6 + 1
+            ),
+            "points_per_rank",
+        ),
+        (
+            lambda p: p["mastery_sources"][0].__setitem__(
+                "points_per_level", 2**63
+            ),
+            "points_per_level",
+        ),
+        (
+            lambda p: p.__setitem__(
+                "reduction_review",
+                {"reason": "r", "removed_items": 10**6 + 1},
+            ),
+            "removed_items",
+        ),
+        (
+            lambda p: p.__setitem__(
+                "reduction_review",
+                {"reason": "r", "removed_items": 0, "removed_sources": 10**6 + 1},
+            ),
+            "removed_sources",
+        ),
+    ],
+)
+def test_oversized_integers_fail_validation(mutate, field: str) -> None:
+    payload = json.loads(serialize(_with_sources()))
+    mutate(payload)
+    violations = validate_snapshot(deserialize_snapshot(json.dumps(payload)))
+    assert [v.rule for v in violations] == [SnapshotRule.INVALID_VALUE]
+    assert field in violations[0].message
+
+
+def test_largest_accepted_integer_is_valid() -> None:
+    payload = json.loads(serialize(_with_sources()))
+    payload["mastery_sources"][0]["points_per_level"] = 10**6
+    assert validate_snapshot(deserialize_snapshot(json.dumps(payload))) == ()
+
+
+@pytest.mark.parametrize("text", ["[" * 200_000, "9" * 5_000])
+def test_extreme_snapshot_json_is_a_parse_error(text: str) -> None:
+    with pytest.raises(SnapshotParseError, match="not valid JSON"):
+        deserialize_snapshot(text)
+
+
+def test_removed_sources_round_trip_and_stay_optional() -> None:
+    review = ReductionReview("Reviewed", removed_items=0, removed_sources=21)
+    snapshot = replace(_with_sources(), reduction_review=review)
+    text = serialize(snapshot)
+    assert deserialize_snapshot(text).reduction_review == review
+    without = replace(review, removed_sources=None)
+    text = serialize(replace(snapshot, reduction_review=without))
+    assert "removed_sources" not in text
+    assert deserialize_snapshot(text).reduction_review == without
+
+
+@pytest.mark.parametrize("value", [-1, "1", True])
+def test_malformed_removed_sources_rejected(value) -> None:
+    payload = json.loads(serialize(_with_sources()))
+    payload["reduction_review"] = {
+        "reason": "r",
+        "removed_items": 0,
+        "removed_sources": value,
+    }
+    with pytest.raises(SnapshotParseError, match="removed_sources"):
+        deserialize_snapshot(json.dumps(payload))
+
+
+def test_negative_removed_sources_fails_validation() -> None:
+    snapshot = replace(
+        _with_sources(),
+        reduction_review=ReductionReview("r", 0, removed_sources=-1),
+    )
+    rules = {v.rule for v in validate_snapshot(snapshot)}
+    assert SnapshotRule.REDUCTION_REVIEW in rules

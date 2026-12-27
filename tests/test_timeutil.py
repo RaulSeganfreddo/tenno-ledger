@@ -20,5 +20,9 @@ def test_is_utc_timestamp_rejects_invalid_values() -> None:
         "2026-08-26 00:00:00Z",
         "2026-08-26T00:00:00+02:00",
         "2026-08-26T00:00:00z",
+        "2026-8-6T0:00:00Z",
+        "٢٠٢٦-08-26T00:00:00Z",
+        "2026-02-30T00:00:00Z",
+        "2026-08-26T00:00:00Z\n",
     ):
         assert not is_utc_timestamp(value), value

@@ -109,6 +109,10 @@ An import only raises ranks and creates a database backup first. It does not
 change which items you own, because the profile does not contain that. Items
 that need gilding are assumed to be gilded.
 
+It also saves your completed Star Chart missions, Junctions, and Intrinsics,
+which the Dashboard does not show yet. Exports include them; restoring an export
+made by an older version leaves them as they are.
+
 The saved page contains your account ID, display name, and clan: do not share
 it, and delete it when you no longer need it.
 

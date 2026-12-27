@@ -1,6 +1,7 @@
 """GUI tests for the Settings page and its export/restore helpers."""
 
 import json
+import sqlite3
 
 import pytest
 from PySide6.QtWidgets import QMessageBox
@@ -15,6 +16,11 @@ from tenno_ledger.ui.settings import (
     restore_personal_state,
 )
 
+from source_helpers import (
+    install_source_catalog,
+    personal_rows,
+    seed_source_progress,
+)
 from ui_helpers import ITEM_BRAVO, install_sample_catalog, seed_progress
 
 
@@ -79,7 +85,7 @@ def test_export_writes_versioned_file(qtbot, conn, tmp_path, monkeypatch) -> Non
     )
     assert export_personal_state(conn, tmp_path, None) is True
     payload = json.loads(target.read_text(encoding="utf-8"))
-    assert payload["schema_version"] == 1
+    assert payload["schema_version"] == 2
     assert payload["app"] == "tenno-ledger"
     assert len(payload["items"]) == 3
     assert criticals == []
@@ -171,3 +177,101 @@ def test_restore_explains_an_unreadable_file(
     )
     assert restore_personal_state(conn, tmp_path / "b", tmp_path, None) is False
     assert len(criticals) == 1 and message in criticals[0]
+
+
+def test_restore_explains_a_database_failure(
+    qtbot, conn, tmp_path, monkeypatch
+) -> None:
+    install_sample_catalog(conn)
+    seed_progress(conn)
+    payload = json.loads(export_progress(conn))
+    before = database.list_progress(conn)
+
+    def locked(*args):
+        raise sqlite3.OperationalError("database is locked")
+
+    for step in ("preview_restore", "restore_progress"):
+        with monkeypatch.context() as patch:
+            patch.setattr(settings_module.backup, step, locked)
+            restored, _, infos, criticals = _restore_file(
+                conn, tmp_path, patch, payload
+            )
+        assert restored is False and infos == []
+        assert len(criticals) == 1 and "database is locked" in criticals[0]
+        assert "not changed" in criticals[0] or "No data" in criticals[0]
+    assert database.list_progress(conn) == before
+
+
+def _restore_file(conn, tmp_path, monkeypatch, payload: dict):
+    path = tmp_path / "export.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    monkeypatch.setattr(
+        settings_module.QFileDialog,
+        "getOpenFileName",
+        staticmethod(lambda *args, **kwargs: (str(path), "")),
+    )
+    questions, infos, criticals = _patch_messages(monkeypatch)
+    restored = restore_personal_state(conn, tmp_path / "backups", tmp_path, None)
+    return restored, questions, infos, criticals
+
+
+def test_restore_confirmation_covers_sources(
+    qtbot, conn, tmp_path, monkeypatch
+) -> None:
+    install_source_catalog(conn)
+    seed_progress(conn)
+    seed_source_progress(conn)
+    payload = json.loads(export_progress(conn))
+    restored, questions, infos, _ = _restore_file(
+        conn, tmp_path, monkeypatch, payload
+    )
+    assert restored is True
+    assert "All current personal progress will be replaced" in questions[0]
+    assert "3 Star Chart, Junction, and Intrinsic record(s)" in questions[0]
+    assert "2 known and 1 unresolved" in questions[0]
+    assert "one of 2026-08-26" in questions[0]
+    assert "Restored 3 Star Chart" in infos[0]
+
+    payload["profile_import"] = None
+    _, questions, _, _ = _restore_file(conn, tmp_path, monkeypatch, payload)
+    assert "current record of one is removed" in questions[0]
+
+
+def test_restore_confirmation_of_an_older_file_keeps_sources(
+    qtbot, conn, tmp_path, monkeypatch
+) -> None:
+    install_source_catalog(conn)
+    seed_source_progress(conn)
+    before = personal_rows(conn)
+    payload = json.loads(export_progress(conn))
+    payload["schema_version"] = 1
+    del payload["sources"], payload["profile_import"]
+    restored, questions, infos, _ = _restore_file(
+        conn, tmp_path, monkeypatch, payload
+    )
+    assert restored is True
+    assert "older version" in questions[0]
+    assert "All current equipment progress will be replaced" in questions[0]
+    assert "are kept" in questions[0]
+    assert "progress was kept" in infos[0]
+    assert personal_rows(conn) == before
+
+
+def test_restore_shows_untrusted_source_text_as_plain_text(
+    qtbot, conn, tmp_path, monkeypatch
+) -> None:
+    install_source_catalog(conn)
+    payload = json.loads(export_progress(conn))
+    row = {
+        "source_id": "<b>x</b>",
+        "level": 1,
+        "steel_path": False,
+        "updated_at": "2026-08-26T00:00:00Z",
+    }
+    payload["sources"] = [row, row]
+    restored, questions, _, criticals = _restore_file(
+        conn, tmp_path, monkeypatch, payload
+    )
+    assert restored is False and questions == []
+    assert "&lt;b&gt;x&lt;/b&gt;" in criticals[0]
+    assert "<b>" not in criticals[0]

@@ -30,6 +30,9 @@ from tenno_ledger.timeutil import is_utc_timestamp, utc_now
 SCHEMA_VERSION = 2
 
 ALLOWED_PROVENANCE_SOURCES = frozenset({"de", "wiki", "reviewed"})
+# Far above any real rank, level, or point value. A larger integer means a
+# damaged candidate and could exceed what SQLite holds.
+MAX_SNAPSHOT_INTEGER = 1_000_000
 
 
 class SnapshotRule(StrEnum):
@@ -61,11 +64,13 @@ class ReductionReview:
     unexplained share of the installed catalog. A reviewer who confirmed
     the reduction provides this acknowledgement with the exact number of
     items the candidate is expected to remove, so a stale review can
-    never blanket-approve a different loss.
+    never blanket-approve a different loss. Mastery sources are guarded
+    separately and acknowledged by removed_sources in the same way.
     """
 
     reason: str
     removed_items: int
+    removed_sources: int | None = None
 
 
 @dataclass(frozen=True)
@@ -181,11 +186,14 @@ def serialize(snapshot: Snapshot) -> str:
             mastery_source_to_dict(source) for source in snapshot.mastery_sources
         ],
     }
-    if snapshot.reduction_review is not None:
+    review = snapshot.reduction_review
+    if review is not None:
         payload["reduction_review"] = {
-            "reason": snapshot.reduction_review.reason,
-            "removed_items": snapshot.reduction_review.removed_items,
+            "reason": review.reason,
+            "removed_items": review.removed_items,
         }
+        if review.removed_sources is not None:
+            payload["reduction_review"]["removed_sources"] = review.removed_sources
     return json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
 
 
@@ -222,12 +230,24 @@ def validate_snapshot(snapshot: Snapshot) -> tuple[SnapshotViolation, ...]:
                 )
             )
     review = snapshot.reduction_review
-    if review is not None and (not review.reason.strip() or review.removed_items < 0):
-        violations.append(
-            SnapshotViolation(
-                SnapshotRule.REDUCTION_REVIEW,
-                "reduction review needs a non-empty reason and a "
-                "non-negative removed_items count",
+    if review is not None:
+        if (
+            not review.reason.strip()
+            or review.removed_items < 0
+            or (review.removed_sources is not None and review.removed_sources < 0)
+        ):
+            violations.append(
+                SnapshotViolation(
+                    SnapshotRule.REDUCTION_REVIEW,
+                    "reduction review needs a non-empty reason and "
+                    "non-negative removed_items and removed_sources counts",
+                )
+            )
+        violations.extend(
+            _oversized(
+                "reduction_review",
+                removed_items=review.removed_items,
+                removed_sources=review.removed_sources,
             )
         )
     ids = [item.id for item in snapshot.items]
@@ -281,6 +301,14 @@ def validate_snapshot(snapshot: Snapshot) -> tuple[SnapshotViolation, ...]:
                     f"negative mastery_requirement on {item.id}",
                 )
             )
+        violations.extend(
+            _oversized(
+                item.id,
+                mastery_requirement=item.mastery_requirement,
+                max_rank=policy.max_rank,
+                points_per_rank=policy.points_per_rank,
+            )
+        )
         for field, reference in item.provenance.items():
             if (
                 reference.source not in ALLOWED_PROVENANCE_SOURCES
@@ -326,6 +354,13 @@ def _validate_mastery_sources(
         )
     seen_external: set[tuple[str, str]] = set()
     for source in mastery_sources:
+        violations.extend(
+            _oversized(
+                source.id,
+                max_level=source.max_level,
+                points_per_level=source.points_per_level,
+            )
+        )
         for external_id in source.external_ids:
             pair = (external_id.source, external_id.external_id)
             if pair in seen_external:
@@ -348,6 +383,18 @@ def _validate_mastery_sources(
                     )
                 )
     return violations
+
+
+def _oversized(owner: str, **values: int | None) -> list[SnapshotViolation]:
+    # The value itself is left out: it can be thousands of digits long.
+    return [
+        SnapshotViolation(
+            SnapshotRule.INVALID_VALUE,
+            f"{field} on {owner} is above {MAX_SNAPSHOT_INTEGER}",
+        )
+        for field, value in values.items()
+        if value is not None and value > MAX_SNAPSHOT_INTEGER
+    ]
 
 
 def _external_id_to_dict(external_id: ExternalId) -> dict:
@@ -394,7 +441,8 @@ def deserialize_snapshot(text: str) -> Snapshot:
     """Parse snapshot JSON text into a Snapshot of domain objects."""
     try:
         payload = json.loads(text)
-    except json.JSONDecodeError as exc:
+    except (ValueError, RecursionError) as exc:
+        # Also numbers with thousands of digits and extreme nesting.
         raise SnapshotParseError(f"snapshot is not valid JSON: {exc}") from exc
     try:
         if not isinstance(payload, dict):
@@ -440,6 +488,9 @@ def _parse_reduction_review(payload: dict, ctx: str) -> ReductionReview | None:
     return ReductionReview(
         reason=reason,
         removed_items=require_int(raw, "removed_items", review_ctx, minimum=0),
+        removed_sources=optional_int(
+            raw, "removed_sources", review_ctx, minimum=0
+        ),
     )
 
 

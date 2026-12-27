@@ -4,7 +4,15 @@ from pathlib import Path
 
 import pytest
 
-from tenno_ledger.db import apply_migrations, connect, list_progress, upsert_progress
+from tenno_ledger.db import (
+    ProfileImportState,
+    apply_migrations,
+    connect,
+    credited_source_mastery,
+    get_profile_import_state,
+    list_progress,
+    upsert_progress,
+)
 from tenno_ledger.models import (
     CatalogItem,
     CreditGate,
@@ -26,6 +34,15 @@ from tenno_ledger.services.backup import (
 )
 from tenno_ledger.services.catalog import install_bundled_catalog
 from tenno_ledger.snapshot import SourceMetadata, build_snapshot, serialize
+
+from source_helpers import (
+    NODE,
+    PILOTING,
+    install_source_catalog,
+    personal_rows,
+    seed_source_progress,
+    source_progress,
+)
 
 MIGRATIONS_DIR = Path(str(resource_files("tenno_ledger.migrations")))
 
@@ -136,7 +153,7 @@ def test_export_restore_round_trip(conn, tmp_path) -> None:
 
     text = export_progress(conn)
     parsed = parse_export(text)
-    assert [item.progress.item_id for item in parsed] == [ITEM_X, GHOST]
+    assert [item.progress.item_id for item in parsed.items] == [ITEM_X, GHOST]
 
     source_ghost_updated = conn.execute(
         "SELECT updated_at FROM user_item_progress WHERE item_id = ?", (GHOST,)
@@ -282,7 +299,7 @@ def test_invalid_json_rejected(conn, tmp_path) -> None:
 @pytest.mark.parametrize(
     ("mutate", "message"),
     [
-        (lambda p: p.__setitem__("schema_version", 2), "schema_version"),
+        (lambda p: p.__setitem__("schema_version", 3), "schema_version"),
         (lambda p: p.__setitem__("app", "other-app"), "app"),
         (lambda p: p.__setitem__("exported_at", "yesterday"), "exported_at"),
         (lambda p: p.__setitem__("items", {}), "items"),
@@ -342,3 +359,207 @@ def test_invalid_exports_fail_before_any_write(
 def test_extreme_json_is_an_ordinary_parse_error(conn, tmp_path, text) -> None:
     with pytest.raises(ExportParseError):
         restore_progress(conn, text, tmp_path / "restore-backups")
+
+
+# --- version 2: sources and the profile import record ------------------------
+
+
+def source_payload(**values) -> dict:
+    return {
+        "source_id": "de:Gone",
+        "level": 1,
+        "steel_path": True,
+        "updated_at": "2026-08-26T00:00:00Z",
+        "identity_hint": {"name": "Gone", "kind": "node"},
+        **values,
+    }
+
+
+def version_2_payload(sources: list | None = None, state=None) -> dict:
+    payload = export_payload()
+    payload["schema_version"] = 2
+    payload["sources"] = [source_payload()] if sources is None else sources
+    payload["profile_import"] = state
+    return payload
+
+
+STATE = {
+    "imported_at": "2026-08-26T00:00:00Z",
+    "unmatched_items": 1,
+    "unmatched_sources": 2,
+    "unreadable": 3,
+}
+
+
+def test_version_2_round_trip(conn, tmp_path) -> None:
+    install_source_catalog(conn)
+    seed_source_progress(conn)  # includes a source no catalog knows
+    upsert_progress(conn, UserItemProgress(item_id=ITEM_X, owned=True))
+    baseline = personal_rows(conn)
+
+    text = export_progress(conn)
+    payload = json.loads(text)
+    assert payload["schema_version"] == 2
+    assert [row["source_id"] for row in payload["sources"]] == [
+        "de:Gone",
+        PILOTING,
+        NODE,
+    ]
+    assert payload["sources"][1]["identity_hint"] == {
+        "name": "Piloting",
+        "kind": "intrinsic",
+    }
+    assert payload["profile_import"] == {
+        "imported_at": "2026-08-26T00:00:00Z",
+        "unmatched_items": 2,
+        "unmatched_sources": 3,
+        "unreadable": 4,
+    }
+
+    conn.execute("DELETE FROM user_item_progress")
+    conn.execute("UPDATE user_source_progress SET level = 0, steel_path = 0")
+    conn.execute("DELETE FROM profile_import_state")
+    preview = preview_restore(conn, text)
+    assert (preview.sources, preview.unresolved_sources) == (3, 1)
+    assert preview.profile_imported_at == "2026-08-26T00:00:00Z"
+    result = restore_progress(conn, text, tmp_path / "restore-backups")
+    assert (result.sources, result.unresolved_sources) == (3, 1)
+    assert personal_rows(conn) == baseline
+
+
+def test_version_2_replaces_sources_and_removes_the_record(
+    conn, tmp_path
+) -> None:
+    install_source_catalog(conn)
+    seed_source_progress(conn)
+    restore_progress(
+        conn, json.dumps(version_2_payload([])), tmp_path / "restore-backups"
+    )
+    assert personal_rows(conn)["user_source_progress"] == []
+    assert get_profile_import_state(conn) is None
+    restore_progress(
+        conn,
+        json.dumps(version_2_payload(state=STATE)),
+        tmp_path / "restore-backups",
+    )
+    assert get_profile_import_state(conn) == ProfileImportState(
+        "2026-08-26T00:00:00Z", 1, 2, 3
+    )
+
+
+def test_version_1_keeps_source_data(conn, tmp_path) -> None:
+    install_source_catalog(conn)
+    seed_source_progress(conn)
+    before = personal_rows(conn)
+    text = json.dumps(export_payload())
+    assert preview_restore(conn, text).sources is None
+    assert restore_progress(conn, text, tmp_path / "restore-backups").sources is None
+    after = personal_rows(conn)
+    assert after["user_source_progress"] == before["user_source_progress"]
+    assert after["profile_import_state"] == before["profile_import_state"]
+    assert [row[0] for row in after["user_item_progress"]] == [GHOST]
+
+
+def set_source(**values):
+    return lambda payload: payload["sources"][0].update(values)
+
+
+def set_state(value):
+    return lambda payload: payload.__setitem__("profile_import", value)
+
+
+@pytest.mark.parametrize(
+    ("mutate", "message"),
+    [
+        (lambda p: p.pop("sources"), "sources"),
+        (lambda p: p.pop("profile_import"), "profile_import is missing"),
+        (lambda p: p.__setitem__("sources", [1]), "must be an object"),
+        (lambda p: p["sources"].append(p["sources"][0]), "duplicate source_id"),
+        (set_source(source_id=""), "source_id"),
+        (set_source(level=-1), "level"),
+        (set_source(level=True), "level"),
+        (set_source(level=10**6 + 1), "level is out of range"),
+        (set_source(level=0), "steel_path needs a completed level"),
+        (set_source(steel_path=1), "steel_path"),
+        (set_source(updated_at="yesterday"), "updated_at"),
+        (set_source(identity_hint=[]), "identity_hint"),
+        (set_source(identity_hint={"kind": 7}), "identity_hint"),
+        (set_source(source_id="\ud800"), "valid Unicode"),
+        (set_state([]), "object or null"),
+        (set_state({**STATE, "imported_at": "now"}), "imported_at"),
+        (set_state({**STATE, "unreadable": -1}), "unreadable"),
+        (set_state({**STATE, "unmatched_items": 10**9}), "out of range"),
+        (set_state({"imported_at": STATE["imported_at"]}), "unmatched_items"),
+    ],
+)
+def test_invalid_source_data_fails_before_any_write(
+    conn, tmp_path, mutate, message: str
+) -> None:
+    install_source_catalog(conn)
+    seed_source_progress(conn)
+    upsert_progress(conn, UserItemProgress(item_id=ITEM_X, owned=True))
+    before = personal_rows(conn)
+    payload = version_2_payload(state=STATE)
+    mutate(payload)
+    with pytest.raises(ExportParseError, match=message):
+        restore_progress(conn, json.dumps(payload), tmp_path / "restore-backups")
+    assert personal_rows(conn) == before
+    assert list((tmp_path / "restore-backups").glob("*.db")) == []
+
+
+def test_steel_path_on_a_known_intrinsic_fails_before_any_write(
+    conn, tmp_path
+) -> None:
+    install_source_catalog(conn)
+    seed_source_progress(conn)
+    before = personal_rows(conn)
+    payload = version_2_payload()
+    set_source(source_id=PILOTING, level=2, steel_path=True)(payload)
+    with pytest.raises(ExportParseError, match="no Steel Path"):
+        restore_progress(conn, json.dumps(payload), tmp_path / "restore-backups")
+    assert personal_rows(conn) == before
+    assert list((tmp_path / "restore-backups").glob("*.db")) == []
+
+
+def test_a_level_above_the_catalog_maximum_is_still_restored(
+    conn, tmp_path
+) -> None:
+    """A backup stays restorable when the catalog changes after it."""
+    install_source_catalog(conn)
+    payload = version_2_payload()
+    set_source(source_id=PILOTING, level=99, steel_path=False)(payload)
+    restore_progress(conn, json.dumps(payload), tmp_path / "restore-backups")
+    assert source_progress(conn) == {PILOTING: (99, 0)}
+    assert credited_source_mastery(conn) == 10 * 1500  # what the catalog allows
+
+
+def test_a_file_with_more_records_than_sqlite_parameters_restores(
+    conn, tmp_path
+) -> None:
+    install_source_catalog(conn)
+    payload = version_2_payload()
+    template = payload["sources"][0]
+    payload["sources"] = [
+        {**template, "source_id": f"de:Unknown{number}"} for number in range(250_001)
+    ]
+    preview = preview_restore(conn, json.dumps(payload))
+    assert preview.sources == preview.unresolved_sources == 250_001
+
+
+def test_failed_restore_of_the_sources_rolls_back_the_items(
+    conn, tmp_path, monkeypatch
+) -> None:
+    install_source_catalog(conn)
+    seed_source_progress(conn)
+    upsert_progress(conn, UserItemProgress(item_id=ITEM_X, owned=True))
+    before = personal_rows(conn)
+
+    def fail(*args):
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(backup_module, "replace_profile_import_state", fail)
+    with pytest.raises(RuntimeError):
+        restore_progress(
+            conn, json.dumps(version_2_payload()), tmp_path / "restore-backups"
+        )
+    assert personal_rows(conn) == before

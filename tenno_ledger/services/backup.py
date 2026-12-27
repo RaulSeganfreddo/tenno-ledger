@@ -3,9 +3,15 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from tenno_ledger.db import (
+    ProfileImportState,
+    SourceProgress,
     create_backup,
     export_rows,
+    export_source_rows,
+    get_profile_import_state,
     replace_all_progress,
+    replace_all_source_progress,
+    replace_profile_import_state,
     transaction,
 )
 from tenno_ledger.jsonutil import (
@@ -18,14 +24,18 @@ from tenno_ledger.jsonutil import (
     require_object,
     require_str,
 )
-from tenno_ledger.models import UserItemProgress
+from tenno_ledger.models import MasterySourceKind, UserItemProgress
 from tenno_ledger.timeutil import is_utc_timestamp, utc_now
 
-EXPORT_SCHEMA_VERSION = 1
+EXPORT_SCHEMA_VERSION = 2
+# Version 1 holds equipment only; restoring it keeps the source data.
+SUPPORTED_SCHEMA_VERSIONS = (1, EXPORT_SCHEMA_VERSION)
 EXPORT_APP = "tenno-ledger"
 # Far above any real rank, Forma count, or priority. Larger numbers mean a
 # damaged file and would overflow the interface or SQLite.
 MAX_NUMBER = 1_000_000
+# The counts of an import are bounded by the size of the profile file.
+MAX_COUNT = 100_000_000
 
 
 class BackupError(Exception):
@@ -44,10 +54,27 @@ class RestoredItem:
 
 
 @dataclass(frozen=True)
+class ParsedExport:
+    """A validated export file.
+
+    sources is None for a version 1 file, which holds no source data at
+    all; profile_import is then None too and means nothing.
+    """
+
+    items: list[RestoredItem]
+    sources: list[SourceProgress] | None = None
+    profile_import: ProfileImportState | None = None
+
+
+@dataclass(frozen=True)
 class RestorePreview:
     total: int
     known: int
     unresolved: int
+    # None: the file holds no source data, so the stored one is kept.
+    sources: int | None = None
+    unresolved_sources: int = 0
+    profile_imported_at: str | None = None
 
 
 @dataclass(frozen=True)
@@ -56,6 +83,8 @@ class RestoreResult:
     known: int
     unresolved: int
     backup_path: Path
+    sources: int | None = None
+    unresolved_sources: int = 0
 
 
 def export_progress(connection) -> str:
@@ -87,16 +116,38 @@ def export_progress(connection) -> str:
             }
             for row in export_rows(connection)
         ],
+        "sources": [
+            {
+                "source_id": row.source_id,
+                "level": row.level,
+                "steel_path": row.steel_path,
+                "updated_at": row.updated_at,
+                "identity_hint": {"name": row.name, "kind": row.kind},
+            }
+            for row in export_source_rows(connection)
+        ],
+        "profile_import": _state_to_dict(get_profile_import_state(connection)),
     }
     return json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
 
 
-def parse_export(text: str) -> list[RestoredItem]:
+def _state_to_dict(state: ProfileImportState | None) -> dict | None:
+    if state is None:
+        return None
+    return {
+        "imported_at": state.imported_at,
+        "unmatched_items": state.unmatched_items,
+        "unmatched_sources": state.unmatched_sources,
+        "unreadable": state.unreadable,
+    }
+
+
+def parse_export(text: str) -> ParsedExport:
     """Parse and structurally validate a whole export file.
 
-    Unsupported schema versions, duplicate item IDs, invalid types, and
-    invalid timestamps raise ExportParseError before any database write
-    can happen.
+    Unsupported schema versions, duplicate item or source IDs, invalid
+    types, invalid timestamps, and invalid ranges raise ExportParseError
+    before any database write can happen.
     """
     try:
         payload = json.loads(text)
@@ -109,10 +160,10 @@ def parse_export(text: str) -> list[RestoredItem]:
         schema_version = require_int(
             payload, "schema_version", "export"
         )
-        if schema_version != EXPORT_SCHEMA_VERSION:
+        if schema_version not in SUPPORTED_SCHEMA_VERSIONS:
             raise JsonShapeError(
                 f"unsupported export schema_version {schema_version}, "
-                f"expected {EXPORT_SCHEMA_VERSION}"
+                f"expected one of {SUPPORTED_SCHEMA_VERSIONS}"
             )
         app = require_str(payload, "app", "export")
         if app != EXPORT_APP:
@@ -125,6 +176,14 @@ def parse_export(text: str) -> list[RestoredItem]:
                 f"export.exported_at {exported_at!r} is not a UTC timestamp"
             )
         raw_items = require_list(payload, "items", "export")
+        raw_sources = None
+        raw_state = None
+        if schema_version == EXPORT_SCHEMA_VERSION:
+            raw_sources = require_list(payload, "sources", "export")
+            # Null is a valid value, a missing key is a damaged file.
+            if "profile_import" not in payload:
+                raise JsonShapeError("export.profile_import is missing")
+            raw_state = payload["profile_import"]
     except JsonShapeError as exc:
         raise ExportParseError(str(exc)) from exc
     seen: set[str] = set()
@@ -133,7 +192,82 @@ def parse_export(text: str) -> list[RestoredItem]:
         if not isinstance(raw, dict):
             raise ExportParseError(f"export.items[{index}] must be an object")
         restored.append(_parse_item(raw, f"export.items[{index}]", seen))
-    return restored
+    if raw_sources is None:
+        return ParsedExport(items=restored)
+    seen_sources: set[str] = set()
+    sources: list[SourceProgress] = []
+    for index, raw in enumerate(raw_sources):
+        if not isinstance(raw, dict):
+            raise ExportParseError(f"export.sources[{index}] must be an object")
+        sources.append(
+            _parse_source(raw, f"export.sources[{index}]", seen_sources)
+        )
+    return ParsedExport(
+        items=restored,
+        sources=sources,
+        profile_import=_parse_state(raw_state, "export.profile_import"),
+    )
+
+
+def _parse_source(raw: dict, ctx: str, seen: set[str]) -> SourceProgress:
+    try:
+        source_id = require_str(raw, "source_id", ctx)
+        if source_id in seen:
+            raise ExportParseError(f"duplicate source_id {source_id!r}")
+        seen.add(source_id)
+        level = require_int(raw, "level", ctx, minimum=0)
+        steel_path = require_bool(raw, "steel_path", ctx)
+        updated_at = require_str(raw, "updated_at", ctx)
+        name = None
+        kind = None
+        if raw.get("identity_hint") is not None:
+            hint = require_object(raw, "identity_hint", ctx)
+            name = optional_str(hint, "name", f"{ctx}.identity_hint")
+            kind = optional_str(hint, "kind", f"{ctx}.identity_hint")
+    except JsonShapeError as exc:
+        raise ExportParseError(str(exc)) from exc
+    if level > MAX_NUMBER:
+        raise ExportParseError(f"{ctx}.level is out of range")
+    if steel_path and level == 0:
+        raise ExportParseError(f"{ctx}.steel_path needs a completed level")
+    if not is_utc_timestamp(updated_at):
+        raise ExportParseError(
+            f"{ctx}.updated_at {updated_at!r} is not a UTC timestamp"
+        )
+    for value in (source_id, name, kind):
+        if value is not None and not _is_storable(value):
+            raise ExportParseError(f"{ctx} contains text that is not valid Unicode")
+    return SourceProgress(
+        source_id=source_id,
+        level=level,
+        steel_path=steel_path,
+        updated_at=updated_at,
+        name=name,
+        kind=kind,
+    )
+
+
+def _parse_state(raw, ctx: str) -> ProfileImportState | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ExportParseError(f"{ctx} must be an object or null")
+    try:
+        imported_at = require_str(raw, "imported_at", ctx)
+        counts = {
+            field: require_int(raw, field, ctx, minimum=0)
+            for field in ("unmatched_items", "unmatched_sources", "unreadable")
+        }
+    except JsonShapeError as exc:
+        raise ExportParseError(str(exc)) from exc
+    if not is_utc_timestamp(imported_at):
+        raise ExportParseError(
+            f"{ctx}.imported_at {imported_at!r} is not a UTC timestamp"
+        )
+    for field, number in counts.items():
+        if number > MAX_COUNT:
+            raise ExportParseError(f"{ctx}.{field} is out of range")
+    return ProfileImportState(imported_at=imported_at, **counts)
 
 
 def _parse_item(raw: dict, ctx: str, seen: set[str]) -> RestoredItem:
@@ -206,15 +340,7 @@ def _is_storable(text: str) -> bool:
 
 def preview_restore(connection, text: str) -> RestorePreview:
     """Count known and unresolved IDs without writing anything."""
-    items = parse_export(text)
-    known_ids = _known_ids(
-        connection, {item.progress.item_id for item in items}
-    )
-    return RestorePreview(
-        total=len(items),
-        known=len(known_ids),
-        unresolved=len(items) - len(known_ids),
-    )
+    return _preview(connection, parse_export(text))
 
 
 def restore_progress(connection, text: str, backups_dir: Path) -> RestoreResult:
@@ -222,36 +348,68 @@ def restore_progress(connection, text: str, backups_dir: Path) -> RestoreResult:
 
     Semantics are replacement-oriented, never a merge: parse and
     validate the whole file, create a SQLite backup, then replace the
-    personal rows in one transaction. Catalog tables and snapshot
-    metadata remain unchanged; unknown canonical IDs are preserved.
+    personal rows in one transaction. A version 1 file replaces only the
+    equipment rows. Catalog tables and snapshot metadata remain unchanged;
+    unknown canonical IDs are preserved.
     """
-    items = parse_export(text)
-    known_ids = _known_ids(
-        connection, {item.progress.item_id for item in items}
-    )
+    parsed = parse_export(text)
+    preview = _preview(connection, parsed)
     backup_path = create_backup(connection, backups_dir)
     with transaction(connection):
         replace_all_progress(
             connection,
             [
                 (item.progress, item.name_hint, item.category_hint)
-                for item in items
+                for item in parsed.items
             ],
         )
+        if parsed.sources is not None:
+            replace_all_source_progress(connection, parsed.sources)
+            replace_profile_import_state(connection, parsed.profile_import)
     return RestoreResult(
-        total=len(items),
-        known=len(known_ids),
-        unresolved=len(items) - len(known_ids),
+        total=preview.total,
+        known=preview.known,
+        unresolved=preview.unresolved,
         backup_path=backup_path,
+        sources=preview.sources,
+        unresolved_sources=preview.unresolved_sources,
     )
 
 
-def _known_ids(connection, item_ids: set[str]) -> set[str]:
-    if not item_ids:
-        return set()
-    placeholders = ",".join("?" for _ in item_ids)
-    rows = connection.execute(
-        f"SELECT id FROM catalog_items WHERE id IN ({placeholders})",
-        tuple(item_ids),
-    ).fetchall()
-    return {row["id"] for row in rows}
+def _preview(connection, parsed: ParsedExport) -> RestorePreview:
+    """Count the file's records, known and unresolved.
+
+    Levels are not compared with the installed catalog: a backup must stay
+    restorable after the catalog changes. What kind of source an ID names
+    never changes, so a Steel Path on an Intrinsic is a damaged file.
+    """
+    item_ids = {
+        row["id"] for row in connection.execute("SELECT id FROM catalog_items")
+    }
+    total = len(parsed.items)
+    known = sum(item.progress.item_id in item_ids for item in parsed.items)
+    if parsed.sources is None:
+        return RestorePreview(total=total, known=known, unresolved=total - known)
+    kinds = {
+        row["id"]: row["kind"]
+        for row in connection.execute("SELECT id, kind FROM mastery_sources")
+    }
+    for source in parsed.sources:
+        if (
+            source.steel_path
+            and kinds.get(source.source_id) == MasterySourceKind.INTRINSIC
+        ):
+            raise ExportParseError(
+                f"source {source.source_id!r}: an Intrinsic has no Steel Path"
+            )
+    state = parsed.profile_import
+    return RestorePreview(
+        total=total,
+        known=known,
+        unresolved=total - known,
+        sources=len(parsed.sources),
+        unresolved_sources=sum(
+            source.source_id not in kinds for source in parsed.sources
+        ),
+        profile_imported_at=None if state is None else state.imported_at,
+    )

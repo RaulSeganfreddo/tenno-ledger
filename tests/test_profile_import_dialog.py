@@ -8,7 +8,11 @@ from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QDialog, QLabel, QMessageBox
 
 from tenno_ledger import db as database
-from tenno_ledger.services.profile_import import ParsedProfile, plan_import
+from tenno_ledger.services.profile_import import (
+    ParsedProfile,
+    parse_profile,
+    plan_import,
+)
 from tenno_ledger.ui import profile_import as import_ui
 from tenno_ledger.ui.main_window import MainWindow
 from tenno_ledger.ui.profile_import import (
@@ -17,6 +21,12 @@ from tenno_ledger.ui.profile_import import (
 )
 from tenno_ledger.ui.settings import SettingsPage
 
+from source_helpers import (
+    full_profile,
+    install_source_catalog,
+    mission,
+    source_progress,
+)
 from ui_helpers import (
     ITEM_ALPHA,
     ITEM_EPSILON,
@@ -165,3 +175,92 @@ def test_file_menu_action_imports_and_refreshes(
     )
     action.trigger()
     assert window._pages["Dashboard"]._earned.text() == "3,000"
+
+
+def cells(table) -> list[list[str]]:
+    return [
+        [table.item(row, column).text() for column in range(table.columnCount())]
+        for row in range(table.rowCount())
+    ]
+
+
+def test_preview_lists_source_changes_and_the_rank_check(qtbot, conn) -> None:
+    install_source_catalog(conn)
+    text = full_profile(
+        ("/Lotus/Unknown", 1),
+        missions=(
+            mission("SolNode1", Tier=1),
+            mission("EarthToVenusJunction"),
+            mission(HOSTILE),
+        ),
+        skills={"LPS_PILOTING": 4},
+        level=30,
+    )
+    dialog = ProfileImportDialog(plan_import(conn, parse_profile(text)))
+    qtbot.addWidget(dialog)
+    assert cells(dialog._source_table) == [
+        ["Gaia", "Mission", "Earth", "Not completed", "Completed, Steel Path"],
+        ["Venus Junction", "Junction", "Earth", "Not completed", "Completed"],
+        ["Piloting", "Intrinsic", "Railjack", "Rank 0 / 10", "Rank 4 / 10"],
+    ]
+    assert dialog._table.isHidden() and not dialog._source_table.isHidden()
+    summary = dialog._summary.text()
+    assert "3 mission(s), Junction(s), and Intrinsic(s) will be updated" in summary
+    assert "Your profile gives rank 30" in summary
+    assert "Mastery is missing" in summary
+    assert dialog._not_imported.toPlainText() == f"/Lotus/Unknown\n{HOSTILE}"
+    for label in dialog.findChildren(QLabel):
+        assert label.textFormat() == Qt.TextFormat.PlainText
+        assert HOSTILE not in label.text()
+    assert dialog._import_button.isEnabled()
+
+
+def test_preview_shows_only_the_first_unknown_identifiers(qtbot, conn) -> None:
+    install_source_catalog(conn)
+    text = full_profile(
+        (ITEM_ALPHA, 0), skills={f"LPS_{number:05}": 1 for number in range(1_200)}
+    )
+    plan = plan_import(conn, parse_profile(text))
+    dialog = ProfileImportDialog(plan)
+    qtbot.addWidget(dialog)
+    lines = dialog._not_imported.toPlainText().split("\n")
+    assert len(lines) == 1_001
+    assert lines[-1] == "… and 200 more"
+    assert plan.state_counts[1] == 1_200
+    assert any("(1,200)" in label.text() for label in dialog.findChildren(QLabel))
+
+
+def test_preview_explains_why_sources_are_left_alone(qtbot, conn) -> None:
+    install_source_catalog(conn)
+    text = full_profile((ITEM_ALPHA, 450_000), drop=("PlayerSkills",), level=30)
+    dialog = ProfileImportDialog(plan_import(conn, parse_profile(text)))
+    qtbot.addWidget(dialog)
+    summary = dialog._summary.text()
+    assert "will not be updated" in summary
+    assert "PlayerSkills" in summary
+    assert "Mastery is missing" not in summary
+    assert dialog._source_table.isHidden()
+
+
+def test_preview_of_counts_alone_can_be_accepted(qtbot, conn) -> None:
+    install_source_catalog(conn)
+    dialog = ProfileImportDialog(
+        plan_import(conn, parse_profile(full_profile((ITEM_ALPHA, 0))))
+    )
+    qtbot.addWidget(dialog)
+    assert dialog._import_button.isEnabled()
+    assert "only records this profile" in dialog._summary.text()
+
+
+def test_confirmed_import_reports_the_sources(
+    qtbot, conn, tmp_path, monkeypatch, messages
+) -> None:
+    install_source_catalog(conn)
+    choose(
+        monkeypatch,
+        tmp_path,
+        full_profile((ITEM_ALPHA, 450_000), missions=(mission("SolNode1"),)),
+    )
+    assert import_warframe_profile(conn, tmp_path / "import-backups") is True
+    assert "Updated 1 mission(s)" in messages["information"][0]
+    assert source_progress(conn) == {"de:SolNode1": (1, 0)}

@@ -12,12 +12,15 @@ from tenno_ledger.mastery import (
     maximum_mastery,
     minimum_forma_count,
     progress_violations,
+    source_earned,
+    source_violations,
 )
 from tenno_ledger.models import (
     CatalogItem,
     CreditGate,
     MasteryKind,
     MasteryPolicy,
+    MasterySourceKind,
     RankUnlock,
     UserItemProgress,
 )
@@ -939,6 +942,274 @@ def raise_credited_rank(
         catalog_item=hint_catalog_item(row),
     )
     return True
+
+
+def credited_equipment_mastery(connection: sqlite3.Connection) -> int:
+    """Equipment Mastery the game credited, for Account Mastery.
+
+    Unlike mastery_totals() this includes ignored items: ignoring one only
+    hides it here. Inactive items count too.
+    """
+    return sum(
+        earned_mastery(_policy_from_row(row), row["highest_credited_rank"])
+        for row in connection.execute(
+            """
+            SELECT c.mastery_kind, c.max_rank, c.points_per_rank,
+                   c.credit_gate, c.rank_unlock, p.highest_credited_rank
+            FROM user_item_progress AS p
+            JOIN catalog_items AS c ON c.id = p.item_id
+            WHERE c.is_mastery_counted = 1
+            """
+        )
+    )
+
+
+# --- Non-item sources of Mastery and the last profile import ----------------
+
+
+@dataclass(frozen=True)
+class SourceOverviewRow:
+    """One catalog Mastery source joined with personal progress."""
+
+    source_id: str
+    kind: MasterySourceKind
+    name: str
+    group: str
+    max_level: int
+    points_per_level: int
+    is_active: bool
+    level: int
+    steel_path: bool
+
+
+def sources_by_external_id(
+    connection: sqlite3.Connection, source: str
+) -> dict[str, SourceOverviewRow]:
+    """Source rows keyed by one external identifier, inactive ones included.
+
+    Aliases make several identifiers point to the same row.
+    """
+    rows = connection.execute(
+        """
+        SELECT e.external_id, s.id, s.kind, s.name, s.group_name, s.max_level,
+               s.points_per_level, s.is_active, p.level, p.steel_path
+        FROM mastery_source_external_ids AS e
+        JOIN mastery_sources AS s ON s.id = e.source_id
+        LEFT JOIN user_source_progress AS p ON p.source_id = s.id
+        WHERE e.source = ?
+        """,
+        (source,),
+    )
+    return {
+        row["external_id"]: SourceOverviewRow(
+            source_id=row["id"],
+            kind=MasterySourceKind(row["kind"]),
+            name=row["name"],
+            group=row["group_name"],
+            max_level=row["max_level"],
+            points_per_level=row["points_per_level"],
+            is_active=bool(row["is_active"]),
+            level=row["level"] or 0,
+            steel_path=bool(row["steel_path"]),
+        )
+        for row in rows
+    }
+
+
+def has_mastery_sources(connection: sqlite3.Connection) -> bool:
+    """Whether the installed catalog describes any non-item source."""
+    row = connection.execute(
+        "SELECT 1 FROM mastery_sources WHERE is_active = 1 LIMIT 1"
+    ).fetchone()
+    return row is not None
+
+
+def credited_source_mastery(connection: sqlite3.Connection) -> int:
+    """Mastery from stored progress on catalog sources, inactive ones included."""
+    return sum(
+        source_earned(
+            MasterySourceKind(row["kind"]),
+            row["max_level"],
+            row["points_per_level"],
+            row["level"],
+            bool(row["steel_path"]),
+        )
+        for row in connection.execute(
+            """
+            SELECT s.kind, s.max_level, s.points_per_level,
+                   p.level, p.steel_path
+            FROM user_source_progress AS p
+            JOIN mastery_sources AS s ON s.id = p.source_id
+            """
+        )
+    )
+
+
+def raise_source_progress(
+    connection: sqlite3.Connection,
+    row: SourceOverviewRow,
+    *,
+    level: int,
+    steel_path: bool,
+) -> bool:
+    """Raise one source's progress; return whether a row was written.
+
+    Like raise_credited_rank() this only adds: the stored values are read
+    again here, a higher level and a set Steel Path are kept. Only the new
+    values are validated, so an odd restored row cannot block an import.
+    The caller owns the transaction and the backup.
+    """
+    violations = source_violations(
+        row.kind, row.max_level, level=level, steel_path=steel_path
+    )
+    if violations:
+        detail = "; ".join(
+            f"{violation.rule}: {violation.message}" for violation in violations
+        )
+        raise ProgressValidationError(
+            f"progress for {row.source_id!r} violates Mastery rules: {detail}"
+        )
+    current = connection.execute(
+        "SELECT level, steel_path FROM user_source_progress WHERE source_id = ?",
+        (row.source_id,),
+    ).fetchone()
+    stored_level = 0 if current is None else current["level"]
+    stored_steel_path = False if current is None else bool(current["steel_path"])
+    new_level = max(level, stored_level)
+    new_steel_path = steel_path or stored_steel_path
+    if (new_level, new_steel_path) == (stored_level, stored_steel_path):
+        return False
+    connection.execute(
+        """
+        INSERT INTO user_source_progress (
+            source_id, level, steel_path, last_known_name, last_known_kind,
+            updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(source_id) DO UPDATE SET
+            level = excluded.level,
+            steel_path = excluded.steel_path,
+            last_known_name = excluded.last_known_name,
+            last_known_kind = excluded.last_known_kind,
+            updated_at = excluded.updated_at
+        """,
+        (
+            row.source_id,
+            new_level,
+            int(new_steel_path),
+            row.name,
+            row.kind.value,
+            utc_now(),
+        ),
+    )
+    return True
+
+
+@dataclass(frozen=True)
+class SourceProgress:
+    """One stored source progress row with its identity hints."""
+
+    source_id: str
+    level: int
+    steel_path: bool
+    updated_at: str
+    name: str | None
+    kind: str | None
+
+
+def export_source_rows(connection: sqlite3.Connection) -> list[SourceProgress]:
+    """Source progress ordered by source_id, hints preferring the catalog."""
+    rows = connection.execute(
+        """
+        SELECT p.source_id, p.level, p.steel_path, p.updated_at,
+               COALESCE(s.name, p.last_known_name) AS name,
+               COALESCE(s.kind, p.last_known_kind) AS kind
+        FROM user_source_progress AS p
+        LEFT JOIN mastery_sources AS s ON s.id = p.source_id
+        ORDER BY p.source_id
+        """
+    )
+    return [
+        SourceProgress(
+            source_id=row["source_id"],
+            level=row["level"],
+            steel_path=bool(row["steel_path"]),
+            updated_at=row["updated_at"],
+            name=row["name"],
+            kind=row["kind"],
+        )
+        for row in rows
+    ]
+
+
+def replace_all_source_progress(
+    connection: sqlite3.Connection, rows: Iterable[SourceProgress]
+) -> None:
+    """Replace every source progress row (restore semantics).
+
+    The caller owns the transaction and the backup.
+    """
+    connection.execute("DELETE FROM user_source_progress")
+    connection.executemany(
+        """
+        INSERT INTO user_source_progress (
+            source_id, level, steel_path, last_known_name, last_known_kind,
+            updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?)
+        """,
+        [
+            (
+                row.source_id,
+                row.level,
+                int(row.steel_path),
+                row.name,
+                row.kind,
+                row.updated_at,
+            )
+            for row in rows
+        ],
+    )
+
+
+@dataclass(frozen=True)
+class ProfileImportState:
+    """When the last profile import ran, and what it could not account for."""
+
+    imported_at: str
+    unmatched_items: int
+    unmatched_sources: int
+    unreadable: int
+
+
+def get_profile_import_state(
+    connection: sqlite3.Connection,
+) -> ProfileImportState | None:
+    row = connection.execute(
+        "SELECT imported_at, unmatched_items, unmatched_sources, unreadable "
+        "FROM profile_import_state"
+    ).fetchone()
+    return None if row is None else ProfileImportState(*row)
+
+
+def replace_profile_import_state(
+    connection: sqlite3.Connection, state: ProfileImportState | None
+) -> None:
+    """Store the single state row, or remove it for None.
+
+    The caller owns the transaction.
+    """
+    connection.execute("DELETE FROM profile_import_state")
+    if state is not None:
+        connection.execute(
+            "INSERT INTO profile_import_state (id, imported_at, "
+            "unmatched_items, unmatched_sources, unreadable) "
+            "VALUES (1, ?, ?, ?, ?)",
+            (
+                state.imported_at,
+                state.unmatched_items,
+                state.unmatched_sources,
+                state.unreadable,
+            ),
+        )
 
 
 def latest_snapshot(connection: sqlite3.Connection):

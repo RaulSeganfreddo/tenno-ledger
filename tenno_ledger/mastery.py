@@ -1,17 +1,31 @@
 from dataclasses import dataclass
 from math import isqrt
 
-from tenno_ledger.models import CreditGate, MasteryKind, MasteryPolicy, RankUnlock
+from tenno_ledger.models import (
+    CreditGate,
+    MasteryKind,
+    MasteryPolicy,
+    MasterySourceKind,
+    RankUnlock,
+)
 
 RULE_RANK_OUT_OF_RANGE = "rank_out_of_range"
 RULE_NEGATIVE_FORMA_COUNT = "negative_forma_count"
 RULE_GILDING_GATE = "gilding_gate"
 RULE_FORMA_UNLOCK_CAP = "forma_unlock_cap"
 RULE_UNCOUNTED_ITEM_CREDITED = "uncounted_item_credited"
+RULE_LEVEL_OUT_OF_RANGE = "level_out_of_range"
+RULE_STEEL_PATH = "steel_path"
 
 # Reviewed: total affinity for rank N is this factor times N squared, keyed
 # by the Mastery points the item awards per rank.
 AFFINITY_PER_RANK_SQUARED = {100: 500, 200: 1000}
+
+# Reviewed: the points that reach a Mastery Rank grow with its square up to
+# rank 30, and by a fixed step above it.
+RANK_POINTS_PER_SQUARE = 2_500
+LAST_SQUARE_RANK = 30
+RANK_POINTS_ABOVE = 147_500
 
 
 def maximum_mastery(policy: MasteryPolicy) -> int:
@@ -125,3 +139,77 @@ def progress_violations(
             )
         )
     return tuple(violations)
+
+
+def source_earned(
+    kind: MasterySourceKind,
+    max_level: int,
+    points_per_level: int,
+    level: int,
+    steel_path: bool,
+) -> int:
+    """Mastery of one non-item source; the Steel Path awards the points again.
+
+    A restored row is not checked against the catalog, so what the source
+    cannot award is left out here: levels above its maximum, and a Steel
+    Path on an Intrinsic.
+    """
+    counted = min(level, max_level)
+    if steel_path and kind is not MasterySourceKind.INTRINSIC:
+        counted += 1
+    return points_per_level * counted
+
+
+def source_maximum(
+    kind: MasterySourceKind, max_level: int, points_per_level: int
+) -> int:
+    """Total Mastery one non-item source can award."""
+    if kind is MasterySourceKind.INTRINSIC:
+        return points_per_level * max_level
+    return points_per_level * 2  # normal and Steel Path
+
+
+def source_violations(
+    kind: MasterySourceKind,
+    max_level: int,
+    *,
+    level: int,
+    steel_path: bool,
+) -> tuple[ProgressViolation, ...]:
+    """The rules that progress on one non-item source breaks."""
+    violations: list[ProgressViolation] = []
+    if not 0 <= level <= max_level:
+        violations.append(
+            ProgressViolation(
+                RULE_LEVEL_OUT_OF_RANGE,
+                f"level {level} outside [0, {max_level}]",
+            )
+        )
+    if steel_path and kind is MasterySourceKind.INTRINSIC:
+        violations.append(
+            ProgressViolation(RULE_STEEL_PATH, "an Intrinsic has no Steel Path")
+        )
+    elif steel_path and level < 1:
+        violations.append(
+            ProgressViolation(
+                RULE_STEEL_PATH, "the Steel Path requires a completed level"
+            )
+        )
+    return tuple(violations)
+
+
+def rank_threshold(rank: int) -> int:
+    """Points that reach a Mastery Rank."""
+    if rank <= LAST_SQUARE_RANK:
+        return RANK_POINTS_PER_SQUARE * rank**2
+    return rank_threshold(LAST_SQUARE_RANK) + RANK_POINTS_ABOVE * (
+        rank - LAST_SQUARE_RANK
+    )
+
+
+def rank_for_points(points: int) -> int:
+    """The highest rank that the points reach."""
+    last_square = rank_threshold(LAST_SQUARE_RANK)
+    if points >= last_square:
+        return LAST_SQUARE_RANK + (points - last_square) // RANK_POINTS_ABOVE
+    return isqrt(max(0, points) // RANK_POINTS_PER_SQUARE)

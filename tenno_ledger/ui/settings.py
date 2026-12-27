@@ -5,6 +5,7 @@ menu can reuse them; all dialogs stay modal and every failure leaves the
 existing personal state unchanged.
 """
 
+import sqlite3
 from datetime import date
 from pathlib import Path
 
@@ -91,13 +92,17 @@ def restore_personal_state(
             ),
         )
         return False
+    except sqlite3.Error as exc:
+        QMessageBox.critical(
+            parent,
+            "Restore failed",
+            literal(f"The database could not be read. No data was changed.\n\n{exc}"),
+        )
+        return False
     answer = QMessageBox.question(
         parent,
         "Restore personal state",
-        "All current personal progress will be replaced.\n\n"
-        f"The file contains {preview.total} item(s): "
-        f"{preview.known} known and {preview.unresolved} unresolved.\n\n"
-        "A database backup is created before the restore. Continue?",
+        _restore_question(preview),
         QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
         QMessageBox.StandardButton.No,
     )
@@ -105,14 +110,7 @@ def restore_personal_state(
         return False
     try:
         result = backup.restore_progress(connection, text, backups_dir)
-    except backup.BackupError as exc:
-        QMessageBox.critical(
-            parent,
-            "Restore failed",
-            literal(f"Your existing personal state was not changed.\n\n{exc}"),
-        )
-        return False
-    except OSError as exc:
+    except (backup.BackupError, OSError, sqlite3.Error) as exc:
         QMessageBox.critical(
             parent,
             "Restore failed",
@@ -123,10 +121,60 @@ def restore_personal_state(
         parent,
         "Restore",
         f"Restored {result.total} item(s): {result.known} known, "
-        f"{result.unresolved} unresolved.\n\n"
+        f"{result.unresolved} unresolved.\n"
+        f"{_restored_sources(result)}\n\n"
         f"A backup was saved before the restore:\n{result.backup_path}",
     )
     return True
+
+
+def _restore_question(preview: backup.RestorePreview) -> str:
+    items = (
+        f"The file contains {preview.total} item(s): "
+        f"{preview.known} known and {preview.unresolved} unresolved."
+    )
+    if preview.sources is None:
+        replaced = "All current equipment progress will be replaced."
+        other = (
+            "The file is from an older version and holds no Star Chart, "
+            "Junction, or Intrinsic data: that progress and the record of "
+            "your last profile import are kept."
+        )
+    else:
+        replaced = "All current personal progress will be replaced."
+        other = (
+            f"It also contains {preview.sources} Star Chart, Junction, and "
+            f"Intrinsic record(s): {preview.sources - preview.unresolved_sources} "
+            f"known and {preview.unresolved_sources} unresolved.\n"
+        )
+        if preview.profile_imported_at is None:
+            other += (
+                "It records no profile import, so your current record of one "
+                "is removed."
+            )
+        else:
+            # The date part of a timestamp that parsing already checked.
+            other += (
+                "Your record of the last profile import is replaced by the "
+                f"one of {preview.profile_imported_at[:10]}."
+            )
+    return (
+        f"{replaced}\n\n{items}\n{other}\n\n"
+        "A database backup is created before the restore. Continue?"
+    )
+
+
+def _restored_sources(result: backup.RestoreResult) -> str:
+    if result.sources is None:
+        return (
+            "Star Chart, Junction, and Intrinsic progress was kept: the file "
+            "holds none."
+        )
+    return (
+        f"Restored {result.sources} Star Chart, Junction, and Intrinsic "
+        f"record(s): {result.sources - result.unresolved_sources} known, "
+        f"{result.unresolved_sources} unresolved."
+    )
 
 
 def _selectable_label(text: str = "") -> QLabel:

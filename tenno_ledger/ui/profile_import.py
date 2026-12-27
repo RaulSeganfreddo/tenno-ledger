@@ -23,10 +23,20 @@ from PySide6.QtWidgets import (
 )
 
 from tenno_ledger.db import DatabaseError, ProgressValidationError
+from tenno_ledger.models import MasterySourceKind
 from tenno_ledger.services import profile_import
 
 _COLUMNS = ("Item", "Category", "Current rank", "New rank", "Also set")
+_SOURCE_COLUMNS = ("Name", "Type", "Group", "Current", "New")
+_KIND_LABELS = {
+    MasterySourceKind.NODE: "Mission",
+    MasterySourceKind.JUNCTION: "Junction",
+    MasterySourceKind.INTRINSIC: "Intrinsic",
+}
 _NOT_CHANGED = "No data was changed."
+# A crafted file can hold millions of unknown identifiers; showing them all
+# would exhaust the memory.
+_MAX_SHOWN = 1_000
 
 
 def import_warframe_profile(connection, backups_dir: Path, parent=None) -> bool:
@@ -70,11 +80,17 @@ def import_warframe_profile(connection, backups_dir: Path, parent=None) -> bool:
             f"The profile could not be imported.\n\n{exc}\n\n{_NOT_CHANGED}",
         )
         return False
+    lines = [f"Raised the credited rank of {result.raised:,} item(s)."]
+    if plan.sources_skipped is None:
+        lines.append(
+            f"Updated {result.sources_raised:,} mission(s), Junction(s), and "
+            f"Intrinsic(s)."
+        )
     QMessageBox.information(
         parent,
         "Import",
-        f"Raised the credited rank of {result.raised:,} item(s).\n\n"
-        f"A backup was saved before the import:\n{result.backup_path}",
+        "\n".join(lines)
+        + f"\n\nA backup was saved before the import:\n{result.backup_path}",
     )
     return True
 
@@ -88,37 +104,53 @@ class ProfileImportDialog(QDialog):
         self.resize(760, 560)
 
         self._summary = _plain_label(_summary_text(plan))
-        self._table = QTableWidget(len(plan.changes), len(_COLUMNS))
-        self._table.setHorizontalHeaderLabels(_COLUMNS)
-        self._table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self._table.setSelectionBehavior(
-            QAbstractItemView.SelectionBehavior.SelectRows
+        self._table = _table(
+            _COLUMNS,
+            [
+                (
+                    change.row.name,
+                    change.row.category or "",
+                    str(change.row.highest_credited_rank),
+                    f"{change.new_rank} / {change.row.max_rank}",
+                    _also_set_text(change),
+                )
+                for change in plan.changes
+            ],
         )
-        self._table.setAlternatingRowColors(True)
-        self._table.verticalHeader().setVisible(False)
-        header = self._table.horizontalHeader()
-        header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        for number, change in enumerate(plan.changes):
-            values = (
-                change.row.name,
-                change.row.category or "",
-                str(change.row.highest_credited_rank),
-                f"{change.new_rank} / {change.row.max_rank}",
-                _also_set_text(change),
-            )
-            for column, value in enumerate(values):
-                self._table.setItem(number, column, QTableWidgetItem(value))
+        self._source_table = _table(
+            _SOURCE_COLUMNS,
+            [
+                (
+                    change.row.name,
+                    _KIND_LABELS[change.row.kind],
+                    change.row.group,
+                    _progress_text(
+                        change.row, change.row.level, change.row.steel_path
+                    ),
+                    _progress_text(
+                        change.row, change.new_level, change.new_steel_path
+                    ),
+                )
+                for change in plan.source_changes
+            ],
+        )
 
         layout = QVBoxLayout(self)
         layout.addWidget(self._summary)
         layout.addWidget(self._table, 1)
+        layout.addWidget(self._source_table, 1)
+        # An empty table only stays when there is nothing else to show.
+        self._table.setVisible(bool(plan.changes) or not plan.source_changes)
+        self._source_table.setVisible(bool(plan.source_changes))
 
         self._not_imported = QPlainTextEdit()
         self._not_imported.setReadOnly(True)
         self._not_imported.setMaximumHeight(90)
-        skipped = plan.unmatched + plan.unsupported
-        self._not_imported.setPlainText("\n".join(skipped))
+        skipped = plan.unmatched + plan.unsupported + plan.unknown_sources
+        shown = list(skipped[:_MAX_SHOWN])
+        if len(skipped) > _MAX_SHOWN:
+            shown.append(f"… and {len(skipped) - _MAX_SHOWN:,} more")
+        self._not_imported.setPlainText("\n".join(shown))
         if skipped:
             layout.addWidget(
                 _plain_label(
@@ -132,12 +164,37 @@ class ProfileImportDialog(QDialog):
         self._import_button = buttons.addButton(
             "Import", QDialogButtonBox.ButtonRole.AcceptRole
         )
-        self._import_button.setEnabled(bool(plan.changes))
+        self._import_button.setEnabled(plan.offers_import)
         cancel = buttons.button(QDialogButtonBox.StandardButton.Cancel)
         cancel.setDefault(True)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+
+
+def _table(headers: tuple[str, ...], rows: list[tuple[str, ...]]) -> QTableWidget:
+    """A read-only table; its cells show text as it is, never as markup."""
+    table = QTableWidget(len(rows), len(headers))
+    table.setHorizontalHeaderLabels(headers)
+    table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+    table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+    table.setAlternatingRowColors(True)
+    table.verticalHeader().setVisible(False)
+    header = table.horizontalHeader()
+    header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+    header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+    for number, values in enumerate(rows):
+        for column, value in enumerate(values):
+            table.setItem(number, column, QTableWidgetItem(value))
+    return table
+
+
+def _progress_text(row, level: int, steel_path: bool) -> str:
+    if row.kind is MasterySourceKind.INTRINSIC:
+        return f"Rank {level} / {row.max_level}"
+    if level == 0:
+        return "Not completed"
+    return "Completed, Steel Path" if steel_path else "Completed"
 
 
 def _plain_label(text: str) -> QLabel:
@@ -151,6 +208,8 @@ def _plain_label(text: str) -> QLabel:
 def _summary_text(plan: profile_import.ImportPlan) -> str:
     if plan.changes:
         lines = [f"{len(plan.changes):,} item(s) will get a higher credited rank."]
+    elif plan.offers_import:
+        lines = ["No credited rank would go up."]
     else:
         lines = ["There is nothing to import: no credited rank would go up."]
     if plan.unchanged:
@@ -162,8 +221,31 @@ def _summary_text(plan: profile_import.ImportPlan) -> str:
         )
     if plan.not_counted:
         lines.append(f"{plan.not_counted:,} do not award Mastery.")
+    if plan.sources_skipped is not None:
+        lines.append(
+            "Star Chart, Junctions, and Intrinsics will not be updated. "
+            + plan.sources_skipped
+        )
+    elif plan.source_changes:
+        lines.append(
+            f"{len(plan.source_changes):,} mission(s), Junction(s), and "
+            f"Intrinsic(s) will be updated."
+        )
+    else:
+        lines.append("No Star Chart, Junction, or Intrinsic progress would go up.")
     if plan.unreadable:
         lines.append(f"{plan.unreadable:,} entries could not be read.")
+    if plan.changes_state and not (plan.changes or plan.source_changes):
+        lines.append(
+            "Importing only records this profile and how much of it could not "
+            "be counted."
+        )
+    if plan.missing_mastery:
+        lines.append(
+            f"Your profile gives rank {plan.player_level:,}, but the points "
+            f"counted here only reach rank {plan.reached_rank:,}: some Mastery "
+            f"is missing from this calculation."
+        )
     if any(change.assumes_gilded for change in plan.changes):
         lines.append(
             "Items that need gilding are assumed to be gilded. Correct them in "

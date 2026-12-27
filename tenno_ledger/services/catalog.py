@@ -4,10 +4,11 @@ import json
 from dataclasses import dataclass
 
 from tenno_ledger.db import transaction
-from tenno_ledger.models import CatalogItem
+from tenno_ledger.models import CatalogItem, MasterySource
 from tenno_ledger.snapshot import (
     ReductionReview,
     Snapshot,
+    SnapshotParseError,
     deserialize_snapshot,
     provenance_to_json,
     source_to_dict,
@@ -65,10 +66,23 @@ class CatalogDiff:
 
 
 @dataclass(frozen=True)
+class SourceDiff:
+    """The same classification for the non-item sources of Mastery."""
+
+    added: tuple[str, ...] = ()
+    changed: tuple[str, ...] = ()
+    reactivated: tuple[str, ...] = ()
+    inactive: tuple[str, ...] = ()
+    unchanged: tuple[str, ...] = ()
+    conflicted: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class InstallResult:
     sha256: str
     skipped: bool
-    diff: CatalogDiff | None = None
+    diff: CatalogDiff | None = None  # items
+    source_diff: SourceDiff | None = None
 
 
 def load_bundled_snapshot_text() -> str:
@@ -102,20 +116,23 @@ def install_bundled_catalog(
     Steps: compute the SHA-256 over the exact file bytes, skip when that
     snapshot is already recorded, parse and validate the complete
     candidate before touching any table, diff it against the installed
-    catalog, then apply item, alias, and snapshot changes in one
-    transaction. Personal-progress rows are never written here; any
+    catalog, then apply item, Mastery source, alias, and snapshot changes
+    in one transaction. Personal-progress rows are never written here; any
     failure leaves the previously installed catalog intact.
 
-    A candidate that would deactivate a large share of the installed
-    catalog is refused unless it carries a matching reviewed
-    acknowledgement; installation never acknowledges a reduction on its
-    own.
+    A candidate that would deactivate a large share of the installed items
+    or of the installed sources is refused unless it carries a matching
+    reviewed acknowledgement; installation never acknowledges a reduction
+    on its own.
     """
     text = load_bundled_snapshot_text() if snapshot_text is None else snapshot_text
     sha256 = hashlib.sha256(text.encode("utf-8")).hexdigest()
     if _snapshot_recorded(connection, sha256):
         return InstallResult(sha256=sha256, skipped=True)
-    snapshot = deserialize_snapshot(text)
+    try:
+        snapshot = deserialize_snapshot(text)
+    except SnapshotParseError as exc:
+        raise InvalidSnapshotError(str(exc)) from exc
     violations = validate_snapshot(snapshot)
     if violations:
         detail = "; ".join(
@@ -125,19 +142,22 @@ def install_bundled_catalog(
         raise InvalidSnapshotError(detail)
     if not snapshot.items:
         raise InvalidSnapshotError("snapshot contains no items")
-    # snapshot.mastery_sources is validated above but not stored: its tables
-    # come with migration 002.
     diff = diff_snapshot(connection, snapshot)
-    if diff.conflicted:
+    source_diff = diff_sources(connection, snapshot)
+    conflicts = diff.conflicted + source_diff.conflicted
+    if conflicts:
         raise CatalogConflictError(
-            "candidate would rekey existing identities: "
-            + "; ".join(diff.conflicted)
+            "candidate would rekey existing identities: " + "; ".join(conflicts)
         )
     _check_reduction(connection, diff, snapshot.reduction_review)
+    _check_source_reduction(connection, source_diff, snapshot.reduction_review)
     with transaction(connection):
         _write_catalog_rows(connection, snapshot, sha256, diff)
+        _write_source_rows(connection, snapshot, sha256, source_diff)
         _record_snapshot(connection, snapshot, sha256)
-    return InstallResult(sha256=sha256, skipped=False, diff=diff)
+    return InstallResult(
+        sha256=sha256, skipped=False, diff=diff, source_diff=source_diff
+    )
 
 
 def _check_reduction(
@@ -149,26 +169,63 @@ def _check_reduction(
     installed_active = connection.execute(
         "SELECT COUNT(*) AS n FROM catalog_items WHERE is_active = 1"
     ).fetchone()["n"]
-    removed = len(diff.inactive)
+    _require_review(
+        "items",
+        removed=len(diff.inactive),
+        installed_active=installed_active,
+        reviewed=(
+            None if reviewed_reduction is None else reviewed_reduction.removed_items
+        ),
+    )
+
+
+def _check_source_reduction(
+    connection,
+    diff: SourceDiff,
+    reviewed_reduction: ReductionReview | None,
+) -> None:
+    """The same guard for Mastery sources, counted on their own."""
+    installed_active = connection.execute(
+        "SELECT COUNT(*) AS n FROM mastery_sources WHERE is_active = 1"
+    ).fetchone()["n"]
+    _require_review(
+        "Mastery sources",
+        removed=len(diff.inactive),
+        installed_active=installed_active,
+        reviewed=(
+            None
+            if reviewed_reduction is None
+            else reviewed_reduction.removed_sources
+        ),
+    )
+
+
+def _require_review(
+    label: str,
+    *,
+    removed: int,
+    installed_active: int,
+    reviewed: int | None,
+) -> None:
     if removed < REDUCTION_MIN_ITEMS:
         return
     if removed <= installed_active * REDUCTION_MAX_FRACTION:
         return
     limit = installed_active * REDUCTION_MAX_FRACTION
-    if reviewed_reduction is None:
+    if reviewed is None:
         raise CatalogReductionError(
             f"the catalog candidate would deactivate {removed} of "
-            f"{installed_active} installed items, above the reviewed limit "
-            f"of {REDUCTION_MIN_ITEMS} items and "
-            f"{REDUCTION_MAX_FRACTION:.1%} ({limit:.0f} items). "
+            f"{installed_active} installed {label}, above the reviewed limit "
+            f"of {REDUCTION_MIN_ITEMS} {label} and "
+            f"{REDUCTION_MAX_FRACTION:.1%} ({limit:.0f} {label}). "
             "An explicit reviewed acknowledgement is required before this "
             "candidate can be applied. The installed catalog and personal "
             "progress were not changed."
         )
-    if reviewed_reduction.removed_items != removed:
+    if reviewed != removed:
         raise CatalogReductionError(
             f"the reviewed acknowledgement expects "
-            f"{reviewed_reduction.removed_items} removed items but the "
+            f"{reviewed} removed {label} but the "
             f"candidate removes {removed}; the review is stale or does not "
             "describe this candidate. The installed catalog and personal "
             "progress were not changed."
@@ -216,6 +273,100 @@ def diff_snapshot(connection, snapshot: Snapshot) -> CatalogDiff:
         unchanged=tuple(sorted(unchanged)),
         conflicted=tuple(sorted(conflicted)),
     )
+
+
+def diff_sources(connection, snapshot: Snapshot) -> SourceDiff:
+    """Classify the candidate Mastery sources against the installed ones."""
+    installed, external_map = _load_installed_sources(connection)
+    candidate_ids = {source.id for source in snapshot.mastery_sources}
+    added: list[str] = []
+    changed: list[str] = []
+    reactivated: list[str] = []
+    unchanged: list[str] = []
+    conflicted: list[str] = []
+    for source in snapshot.mastery_sources:
+        for external_id in source.external_ids:
+            owner = external_map.get(
+                (external_id.source, external_id.external_id)
+            )
+            if owner is not None and owner != source.id:
+                conflicted.append(
+                    f"external id ({external_id.source}, {external_id.external_id}) "
+                    f"of {source.id} is already owned by {owner}"
+                )
+        current = installed.get(source.id)
+        if current is None:
+            added.append(source.id)
+        elif not current.is_active:
+            reactivated.append(source.id)
+        elif _source_fields(source) == current.fields:
+            unchanged.append(source.id)
+        else:
+            changed.append(source.id)
+    inactive = [
+        source_id
+        for source_id, current in installed.items()
+        if current.is_active and source_id not in candidate_ids
+    ]
+    return SourceDiff(
+        added=tuple(sorted(added)),
+        changed=tuple(sorted(changed)),
+        reactivated=tuple(sorted(reactivated)),
+        inactive=tuple(sorted(inactive)),
+        unchanged=tuple(sorted(unchanged)),
+        conflicted=tuple(sorted(conflicted)),
+    )
+
+
+@dataclass(frozen=True)
+class _InstalledSource:
+    is_active: bool
+    fields: dict
+
+
+def _load_installed_sources(
+    connection,
+) -> tuple[dict[str, _InstalledSource], dict]:
+    external_map: dict[tuple[str, str], str] = {}
+    external_by_source: dict[str, list[tuple[str, str, str | None]]] = {}
+    for row in connection.execute(
+        "SELECT source_id, source, external_id, external_name "
+        "FROM mastery_source_external_ids"
+    ):
+        external_map[(row["source"], row["external_id"])] = row["source_id"]
+        external_by_source.setdefault(row["source_id"], []).append(
+            (row["source"], row["external_id"], row["external_name"])
+        )
+    installed: dict[str, _InstalledSource] = {}
+    for row in connection.execute("SELECT * FROM mastery_sources"):
+        installed[row["id"]] = _InstalledSource(
+            is_active=bool(row["is_active"]),
+            fields={
+                "kind": row["kind"],
+                "name": row["name"],
+                "group": row["group_name"],
+                "max_level": row["max_level"],
+                "points_per_level": row["points_per_level"],
+                "provenance": json.loads(row["provenance_json"]),
+                "external_ids": sorted(external_by_source.get(row["id"], ())),
+            },
+        )
+    return installed, external_map
+
+
+def _source_fields(source: MasterySource) -> dict:
+    return {
+        "kind": source.kind.value,
+        "name": source.name,
+        "group": source.group,
+        "max_level": source.max_level,
+        "points_per_level": source.points_per_level,
+        "provenance": json.loads(provenance_to_json(source.provenance)),
+        "external_ids": sorted(
+            (external.source, external.external_id, external.external_name)
+            for external in source.external_ids
+        ),
+    }
 
 
 @dataclass(frozen=True)
@@ -389,6 +540,82 @@ def _write_catalog_rows(
         connection.execute(
             "UPDATE catalog_items SET is_active = 0, updated_at = ? WHERE id = ?",
             (now, item_id),
+        )
+
+
+def _write_source_rows(
+    connection,
+    snapshot: Snapshot,
+    sha256: str,
+    diff: SourceDiff,
+) -> None:
+    """Apply source rows, external ids, and tombstones in the transaction.
+
+    Like the item writer, this is a fault-injection seam for tests.
+    """
+    touched = set(diff.added) | set(diff.changed) | set(diff.reactivated)
+    now = utc_now()
+    for source in snapshot.mastery_sources:
+        if source.id not in touched:
+            connection.execute(
+                "UPDATE mastery_sources SET last_seen_snapshot = ? WHERE id = ?",
+                (sha256, source.id),
+            )
+            continue
+        connection.execute(
+            """
+            INSERT INTO mastery_sources (
+                id, kind, name, group_name, max_level, points_per_level,
+                provenance_json, is_active, first_seen_snapshot,
+                last_seen_snapshot, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                kind = excluded.kind,
+                name = excluded.name,
+                group_name = excluded.group_name,
+                max_level = excluded.max_level,
+                points_per_level = excluded.points_per_level,
+                provenance_json = excluded.provenance_json,
+                is_active = 1,
+                last_seen_snapshot = excluded.last_seen_snapshot,
+                updated_at = excluded.updated_at
+            """,
+            (
+                source.id,
+                source.kind.value,
+                source.name,
+                source.group,
+                source.max_level,
+                source.points_per_level,
+                provenance_to_json(source.provenance),
+                sha256,
+                sha256,
+                now,
+            ),
+        )
+        connection.execute(
+            "DELETE FROM mastery_source_external_ids WHERE source_id = ?",
+            (source.id,),
+        )
+        for external_id in source.external_ids:
+            connection.execute(
+                """
+                INSERT INTO mastery_source_external_ids (
+                    source_id, source, external_id, external_name
+                ) VALUES (?, ?, ?, ?)
+                """,
+                (
+                    source.id,
+                    external_id.source,
+                    external_id.external_id,
+                    external_id.external_name,
+                ),
+            )
+    for source_id in diff.inactive:
+        connection.execute(
+            "UPDATE mastery_sources SET is_active = 0, updated_at = ? "
+            "WHERE id = ?",
+            (now, source_id),
         )
 
 
