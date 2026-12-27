@@ -160,3 +160,28 @@ def test_apply_aliases_fails_closed_on_missing_link() -> None:
 
     with pytest.raises(ConflictingSourceValues):
         apply_aliases([de], [], [alias])
+
+
+def test_reviewed_mastery_source_entries() -> None:
+    overrides = load_overrides(OVERRIDES_PATH)
+    intrinsics = {entry.identifier: entry for entry in overrides.intrinsics}
+    assert len(intrinsics) == 9
+    assert sum(entry.group == "Railjack" for entry in intrinsics.values()) == 5
+    assert sum(entry.group == "Drifter" for entry in intrinsics.values()) == 4
+    assert all(
+        (entry.max_level, entry.points_per_level) == (10, 1500)
+        and entry.reason
+        and entry.evidence
+        for entry in intrinsics.values()
+    )
+    (alias,) = overrides.source_aliases
+    assert alias.external_id == "PlutoToSednaJunction"
+    assert alias.target_external_id == "ErisToSednaJunction"
+    identifiers = [
+        identifier
+        for entry in overrides.missions_without_mastery
+        for identifier in entry.identifiers
+    ]
+    assert len(identifiers) == len(set(identifiers)) == 42
+    assert {"SolNode254", "SolNode255", "SolNode256"} <= set(identifiers)
+    assert overrides.star_chart_maximum.points == 29569

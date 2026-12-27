@@ -1,5 +1,7 @@
 from dataclasses import dataclass
 
+from tenno_ledger.jsonutil import require_str
+
 
 @dataclass(frozen=True)
 class DeRecord:
@@ -24,6 +26,24 @@ def parse_record(raw: dict) -> DeRecord:
         product_category=raw.get("productCategory"),
         slot=_as_optional_int(raw.get("slot")),
         max_level_cap=_as_optional_int(raw.get("maxLevelCap")),
+    )
+
+
+@dataclass(frozen=True)
+class RegionRecord:
+    """One Star Chart node of ExportRegions, which carries no points."""
+
+    unique_name: str
+    name: str
+    system_name: str
+
+
+def parse_region(raw: dict) -> RegionRecord:
+    """Build a RegionRecord; a missing or mistyped field is an error."""
+    return RegionRecord(
+        unique_name=require_str(raw, "uniqueName", "region"),
+        name=require_str(raw, "name", "region"),
+        system_name=require_str(raw, "systemName", "region"),
     )
 
 

@@ -149,7 +149,7 @@ def _rules(snapshot: Snapshot) -> set[SnapshotRule]:
 
 def test_validate_schema_version() -> None:
     snapshot = Snapshot(
-        schema_version=2,
+        schema_version=SCHEMA_VERSION + 1,
         generated_at="2026-08-26T12:00:00Z",
         sources=(sample_source(),),
         items=(skana_item(),),

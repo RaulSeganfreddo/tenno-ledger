@@ -27,6 +27,7 @@ if str(PROJECT_ROOT) not in sys.path:
 from tenno_ledger.data.fixtures import load_records, load_source_metadata
 from tenno_ledger.data.normalize import (
     DuplicateDeRecordsError,
+    MasterySourceError,
     NormalizationError,
     RecordNormalizationError,
     SnapshotValidationError,
@@ -40,7 +41,7 @@ from tenno_ledger.snapshot import serialize
 
 FIXTURES_DIR = PROJECT_ROOT / "tests" / "fixtures" / "raw"
 DEFAULT_CACHE_DIR = PROJECT_ROOT / "build" / "sources"
-OUTPUT_PATH = PROJECT_ROOT / "tenno_ledger" / "resources" / "catalog-v1.json"
+OUTPUT_PATH = PROJECT_ROOT / "tenno_ledger" / "resources" / "catalog-v2.json"
 OVERRIDES_PATH = PROJECT_ROOT / "tenno_ledger" / "resources" / "catalog-overrides.json"
 
 
@@ -69,13 +70,18 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 
 
 def load_inputs(args: argparse.Namespace):
-    """Return (de_records, wiki_records, source_metadata, label)."""
+    """Return (de_records, wiki_records, source_metadata, star_chart, label).
+
+    The fixtures have no Star Chart input. A source cache must have it:
+    star_chart() fails instead of building a catalog without nodes.
+    """
     if args.sources is not None:
         cached = load_cached_records(args.sources)
         return (
             list(cached.de_records),
             list(cached.wiki_records),
             cached.sources,
+            cached.star_chart(),
             f"source cache {args.sources}",
         )
     fixture_de, fixture_wiki = load_records(FIXTURES_DIR)
@@ -83,6 +89,7 @@ def load_inputs(args: argparse.Namespace):
         list(fixture_de),
         list(fixture_wiki),
         load_source_metadata(FIXTURES_DIR),
+        None,
         f"fixtures {FIXTURES_DIR}",
     )
 
@@ -90,14 +97,14 @@ def load_inputs(args: argparse.Namespace):
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
     try:
-        de_records, wiki_records, sources, label = load_inputs(args)
+        de_records, wiki_records, sources, star_chart, label = load_inputs(args)
     except SourceCacheError as exc:
         print(f"source cache error: {exc}", file=sys.stderr)
         return 1
     overrides = load_overrides(OVERRIDES_PATH)
     try:
         candidate = build_catalog_candidate(
-            de_records, wiki_records, overrides, sources
+            de_records, wiki_records, overrides, sources, star_chart=star_chart
         )
     except DuplicateDeRecordsError as exc:
         for first, second in exc.conflicts:
@@ -127,6 +134,11 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 1
+    except MasterySourceError as exc:
+        for problem in exc.problems:
+            print(f"mastery source: {problem}", file=sys.stderr)
+        print("catalog rejected, no output written", file=sys.stderr)
+        return 1
     except SnapshotValidationError as exc:
         for violation in exc.violations:
             print(
@@ -148,6 +160,11 @@ def main(argv: list[str] | None = None) -> int:
         f"wiki duplicates dropped: {candidate.wiki_duplicates_dropped}, "
         f"identical DE repeats dropped: "
         f"{candidate.identical_de_duplicates_dropped}"
+    )
+    print(
+        f"mastery sources: {candidate.node_count} nodes, "
+        f"{candidate.junction_count} Junctions, "
+        f"{candidate.intrinsic_count} Intrinsics"
     )
     return 0
 

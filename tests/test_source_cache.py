@@ -66,6 +66,30 @@ return {
 
 INDEX_PAYLOAD = b"\x00fake-lzma-index"
 
+REGIONS_PAYLOAD = json.dumps(
+    {
+        "ExportRegions": [
+            {"uniqueName": "SolNode1", "name": "Alpha", "systemName": "Earth"},
+            {"uniqueName": "SolNode2", "name": "Survival", "systemName": "Mars"},
+        ]
+    }
+).encode("utf-8")
+
+# The InternalName lines sit on their own lines as well, so that the
+# equipment parser would pick them up if the module were routed to it.
+MISSIONS_LUA_PAYLOAD = """
+local MissionData = {
+\t["MissionDetails"] = {
+\t\t{ Name = "Alpha", Planet = "Earth", Type = "Survival", MasteryExp = 30, InternalName = "SolNode1" },
+\t\t{ Name = "Beta", Planet = "Mars", Type = "Defense", MasteryExp = 20, InternalName = "SolNode2" },
+\t\t{ Name = "Sedna Junction", Planet = "Eris", Type = "Solar Rail Junction", MasteryExp = 1000,
+\t\t\tInternalName = "ErisToSednaJunction" },
+\t},
+\tby = { Name = {} },
+}
+""".encode("utf-8")
+SAMPLE_STAR_CHART_POINTS = 1050
+
 
 def cached(kind: str, name: str, path: str, payload: bytes, revision: str = "r1"):
     return (
@@ -83,10 +107,30 @@ def cached(kind: str, name: str, path: str, payload: bytes, revision: str = "r1"
     )
 
 
-def sample_cache(cache_dir: Path) -> Path:
+def star_chart_entries() -> list:
+    return [
+        cached(
+            KIND_DE_MANIFEST,
+            "ExportRegions_en",
+            "de/ExportRegions_en.json",
+            REGIONS_PAYLOAD,
+            revision="00_def",
+        ),
+        cached(
+            KIND_WIKI_MODULE,
+            "Module:Missions/data",
+            "wiki/Module_Missions_data.lua",
+            MISSIONS_LUA_PAYLOAD,
+            revision="2838325",
+        ),
+    ]
+
+
+def sample_cache(cache_dir: Path, *, star_chart: bool = False) -> Path:
     write_cache(
         cache_dir,
         [
+            *(star_chart_entries() if star_chart else []),
             cached(KIND_DE_INDEX, "index_en.txt.lzma", "de/index_en.txt.lzma", INDEX_PAYLOAD),
             cached(
                 KIND_DE_MANIFEST,
@@ -138,6 +182,74 @@ def test_load_records_parses_de_and_wiki_payloads(tmp_path: Path) -> None:
     assert records.wiki_records[0].max_rank == 30
     names = {source.name for source in records.sources}
     assert names == {DE_SOURCE_NAME, WIKI_SOURCE_NAME}
+
+
+def test_star_chart_sources_stay_out_of_the_equipment_records(
+    tmp_path: Path,
+) -> None:
+    records = load_records(sample_cache(tmp_path / "cache", star_chart=True))
+    plain = load_records(sample_cache(tmp_path / "plain"))
+    assert records.de_records == plain.de_records
+    assert records.wiki_records == plain.wiki_records
+    regions, missions = records.star_chart()
+    assert [region.unique_name for region in regions] == ["SolNode1", "SolNode2"]
+    assert [mission.name for mission in missions] == [
+        "Alpha",
+        "Beta",
+        "Sedna Junction",
+    ]
+
+
+def test_cache_without_star_chart_sources_says_to_fetch_again(
+    tmp_path: Path,
+) -> None:
+    records = load_records(sample_cache(tmp_path / "cache"))
+    assert records.regions is None
+    assert records.missions is None
+    with pytest.raises(SourceCacheError, match="ExportRegions_en.*fetch_sources"):
+        records.star_chart()
+
+
+@pytest.mark.parametrize(
+    "missing", ["de/ExportRegions_en.json", "wiki/Module_Missions_data.lua"]
+)
+def test_one_missing_star_chart_source_is_named(
+    tmp_path: Path, missing: str
+) -> None:
+    cache_dir = tmp_path / "cache"
+    write_cache(
+        cache_dir,
+        [entry for entry in star_chart_entries() if entry[0].path != missing],
+    )
+    name = "ExportRegions_en" if "Regions" in missing else "Module:Missions/data"
+    with pytest.raises(SourceCacheError, match=f"no {name}"):
+        load_records(cache_dir).star_chart()
+
+
+@pytest.mark.parametrize(
+    ("name", "payload", "message"),
+    [
+        ("ExportRegions_en", b"{", "not valid JSON"),
+        ("ExportRegions_en", b"{}", "no ExportRegions"),
+        ("ExportRegions_en", b'{"ExportRegions": []}', "no ExportRegions"),
+        ("ExportRegions_en", b'{"ExportRegions": [1]}', "not an object"),
+        (
+            "ExportRegions_en",
+            b'{"ExportRegions": [{"uniqueName": "SolNode1", "name": "A"}]}',
+            "systemName",
+        ),
+        ("Module:Missions/data", b"return {}", "MissionDetails"),
+        ("Module:Missions/data", b"\xff\xfe", "cannot be read"),
+    ],
+)
+def test_malformed_star_chart_payload_is_refused(
+    tmp_path: Path, name: str, payload: bytes, message: str
+) -> None:
+    kind = KIND_WIKI_MODULE if name.startswith("Module:") else KIND_DE_MANIFEST
+    cache_dir = tmp_path / "cache"
+    write_cache(cache_dir, [cached(kind, name, "payload", payload)])
+    with pytest.raises(SourceCacheError, match=message):
+        load_records(cache_dir)
 
 
 def test_source_metadata_is_deterministic_and_informative(tmp_path: Path) -> None:

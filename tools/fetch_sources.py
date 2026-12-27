@@ -61,7 +61,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         "--manifest",
         action="append",
         dest="manifests",
-        help="DE manifest to fetch (repeatable; default: the standard trio)",
+        help="DE manifest to fetch (repeatable; default: the standard set)",
     )
     parser.add_argument(
         "--module",

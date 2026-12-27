@@ -26,8 +26,19 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
-from tenno_ledger.data.public_export import DeRecord, parse_record
-from tenno_ledger.data.wiki import WikiRecord, parse_module
+from tenno_ledger.data.public_export import (
+    DeRecord,
+    RegionRecord,
+    parse_record,
+    parse_region,
+)
+from tenno_ledger.data.wiki import (
+    MissionModuleError,
+    MissionRecord,
+    WikiRecord,
+    parse_missions,
+    parse_module,
+)
 from tenno_ledger.jsonutil import (
     JsonShapeError,
     optional_str,
@@ -46,6 +57,11 @@ KIND_WIKI_MODULE = "wiki-module"
 
 DE_SOURCE_NAME = "de-public-export"
 WIKI_SOURCE_NAME = "warframe-wiki"
+
+# Star Chart sources. Their records look like equipment records to the
+# equipment parsers, so they are routed to their own by name.
+REGIONS_MANIFEST = "ExportRegions_en"
+MISSIONS_MODULE = "Module:Missions/data"
 
 
 class SourceCacheError(Exception):
@@ -73,6 +89,28 @@ class CachedRecords:
     de_records: tuple[DeRecord, ...]
     wiki_records: tuple[WikiRecord, ...]
     sources: tuple[SourceMetadata, ...]
+    # None when the cache does not hold the source at all.
+    regions: tuple[RegionRecord, ...] | None = None
+    missions: tuple[MissionRecord, ...] | None = None
+
+    def star_chart(
+        self,
+    ) -> tuple[tuple[RegionRecord, ...], tuple[MissionRecord, ...]]:
+        """Return (regions, missions), or name what the cache lacks."""
+        missing = [
+            name
+            for name, records in (
+                (REGIONS_MANIFEST, self.regions),
+                (MISSIONS_MODULE, self.missions),
+            )
+            if records is None
+        ]
+        if missing:
+            raise SourceCacheError(
+                f"the source cache has no {' and no '.join(missing)}; "
+                "run tools/fetch_sources.py again"
+            )
+        return self.regions, self.missions
 
 
 def payload_digest(payload: bytes) -> str:
@@ -203,19 +241,27 @@ def load_payload(cache_dir: Path, source: CachedSource) -> bytes:
 
 
 def load_records(cache_dir: Path) -> CachedRecords:
-    """Parse every cached payload into DE and Wiki records."""
+    """Parse every cached payload with the parser its source needs."""
     cache_dir = Path(cache_dir)
     sources = read_cache(cache_dir)
     de_records: list[DeRecord] = []
     wiki_records: list[WikiRecord] = []
+    regions: tuple[RegionRecord, ...] | None = None
+    missions: tuple[MissionRecord, ...] | None = None
     for source in sources:
         if source.kind == KIND_DE_INDEX:
             continue
         payload = load_payload(cache_dir, source)
         if source.kind == KIND_DE_MANIFEST:
-            de_records.extend(_parse_de_manifest(payload, source))
+            if source.name == REGIONS_MANIFEST:
+                regions = _parse_regions(payload, source)
+            else:
+                de_records.extend(_parse_de_manifest(payload, source))
         elif source.kind == KIND_WIKI_MODULE:
-            wiki_records.extend(parse_module(payload.decode("utf-8")))
+            if source.name == MISSIONS_MODULE:
+                missions = _parse_mission_module(payload, source)
+            else:
+                wiki_records.extend(parse_module(payload.decode("utf-8")))
         else:
             raise SourceCacheError(
                 f"unknown cached source kind {source.kind!r} for {source.name!r}"
@@ -224,6 +270,8 @@ def load_records(cache_dir: Path) -> CachedRecords:
         de_records=tuple(de_records),
         wiki_records=tuple(wiki_records),
         sources=source_metadata(sources),
+        regions=regions,
+        missions=missions,
     )
 
 
@@ -280,7 +328,7 @@ def _aggregate_digest(lines: Iterable[str]) -> str:
     return hashlib.sha256(joined.encode("utf-8")).hexdigest()
 
 
-def _parse_de_manifest(payload: bytes, source: CachedSource) -> list[DeRecord]:
+def _load_de_manifest(payload: bytes, source: CachedSource) -> dict:
     try:
         data = json.loads(payload)
     except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
@@ -291,6 +339,11 @@ def _parse_de_manifest(payload: bytes, source: CachedSource) -> list[DeRecord]:
         raise SourceCacheError(
             f"cached manifest {source.name!r} must be a JSON object"
         )
+    return data
+
+
+def _parse_de_manifest(payload: bytes, source: CachedSource) -> list[DeRecord]:
+    data = _load_de_manifest(payload, source)
     records: list[DeRecord] = []
     for values in data.values():
         if not isinstance(values, list):
@@ -299,6 +352,40 @@ def _parse_de_manifest(payload: bytes, source: CachedSource) -> list[DeRecord]:
             if isinstance(raw, dict) and "uniqueName" in raw and "name" in raw:
                 records.append(parse_record(raw))
     return records
+
+
+def _parse_regions(
+    payload: bytes, source: CachedSource
+) -> tuple[RegionRecord, ...]:
+    entries = _load_de_manifest(payload, source).get("ExportRegions")
+    if not isinstance(entries, list) or not entries:
+        raise SourceCacheError(
+            f"cached manifest {source.name!r} has no ExportRegions list"
+        )
+    records: list[RegionRecord] = []
+    for index, raw in enumerate(entries):
+        if not isinstance(raw, dict):
+            raise SourceCacheError(
+                f"cached manifest {source.name!r}: entry {index} is not an object"
+            )
+        try:
+            records.append(parse_region(raw))
+        except JsonShapeError as exc:
+            raise SourceCacheError(
+                f"cached manifest {source.name!r}: entry {index}: {exc}"
+            ) from exc
+    return tuple(records)
+
+
+def _parse_mission_module(
+    payload: bytes, source: CachedSource
+) -> tuple[MissionRecord, ...]:
+    try:
+        return tuple(parse_missions(payload.decode("utf-8")))
+    except (UnicodeDecodeError, MissionModuleError) as exc:
+        raise SourceCacheError(
+            f"cached module {source.name!r} cannot be read: {exc}"
+        ) from exc
 
 
 def _parse_entry(raw, ctx: str) -> CachedSource:

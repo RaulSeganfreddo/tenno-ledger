@@ -38,6 +38,8 @@ from tenno_ledger.data.source_cache import (
     KIND_DE_INDEX,
     KIND_DE_MANIFEST,
     KIND_WIKI_MODULE,
+    MISSIONS_MODULE,
+    REGIONS_MANIFEST,
     CachedSource,
     SourceCacheError,
     load_payload,
@@ -111,6 +113,7 @@ DEFAULT_MANIFESTS = (
     "ExportWeapons_en",
     "ExportWarframes_en",
     "ExportSentinels_en",
+    REGIONS_MANIFEST,
 )
 
 DEFAULT_MODULES = (
@@ -125,6 +128,7 @@ DEFAULT_MODULES = (
     "Module:Warframes/data",
     "Module:Companions/data",
     "Module:Vehicles/data",
+    MISSIONS_MODULE,
 )
 
 

@@ -59,7 +59,7 @@ def demo_catalog_path(tmp_path_factory) -> Path:
         load_overrides(root / "tenno_ledger" / "resources" / "catalog-overrides.json"),
         load_source_metadata(fixtures),
     )
-    path = tmp_path_factory.mktemp("catalog") / "catalog-v1.json"
+    path = tmp_path_factory.mktemp("catalog") / "catalog-v2.json"
     path.write_text(serialize(candidate.snapshot), encoding="utf-8")
     return path
 

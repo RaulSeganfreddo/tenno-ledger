@@ -45,7 +45,7 @@ from tenno_ledger.ui.images import (  # noqa: E402
 )
 from tools.fetch_sources import USER_AGENT  # noqa: E402
 
-CATALOG_PATH = PROJECT_ROOT / "tenno_ledger" / "resources" / "catalog-v1.json"
+CATALOG_PATH = PROJECT_ROOT / "tenno_ledger" / "resources" / "catalog-v2.json"
 
 IMAGE_SIDE = 256
 WEBP_QUALITY = 82

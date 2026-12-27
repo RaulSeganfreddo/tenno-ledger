@@ -151,3 +151,8 @@ def test_cache_write_error_reports_an_incomplete_cache(
     assert captured.out == ""
     assert "source fetch failed: disk full" in captured.err
     assert "may be incomplete" in captured.err
+
+
+def test_default_sources_include_the_star_chart() -> None:
+    assert "ExportRegions_en" in DEFAULT_MANIFESTS
+    assert "Module:Missions/data" in DEFAULT_MODULES

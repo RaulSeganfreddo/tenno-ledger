@@ -5,7 +5,8 @@ builder, and reports what would become catalog items and what would be
 discarded: out-of-scope records, DE records with no Wiki counterpart,
 Wiki entries with no DE record, normalization failures, duplicate
 identities, and name-only candidate matches that must never be applied
-automatically.
+automatically. It also counts the Star Chart and Intrinsic sources and
+lists every problem that would reject them.
 
 This tool never writes a catalog. Use tools/build_catalog.py for that.
 """
@@ -20,6 +21,10 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from tenno_ledger.data.missions import (  # noqa: E402
+    build_mastery_sources,
+    star_chart_points,
+)
 from tenno_ledger.data.normalize import (  # noqa: E402
     ExcludedDisposition,
     ExcludedRecord,
@@ -87,6 +92,8 @@ def _item_entry(item, wiki) -> dict:
 def build_report(cache_dir: Path) -> dict:
     records = load_records(cache_dir)
     overrides = load_overrides(OVERRIDES_PATH)
+    mastery = build_mastery_sources(*records.star_chart(), overrides)
+    maximum = overrides.star_chart_maximum
 
     dedupe = dedupe_de_records(records.de_records)
     de_records = list(dedupe.kept)
@@ -305,6 +312,17 @@ def build_report(cache_dir: Path) -> dict:
             {"unique_name": first.unique_name, "first": first.name, "second": second.name}
             for first, second in dedupe.conflicts
         ],
+        "mastery_sources": {
+            "by_kind": dict(
+                sorted(Counter(s.kind.value for s in mastery.sources).items())
+            ),
+            "without_points": sum(
+                1 for s in mastery.sources if not s.points_per_level
+            ),
+            "star_chart_points": star_chart_points(mastery.sources),
+            "reviewed_maximum": maximum.points if maximum else None,
+            "problems": list(mastery.problems),
+        },
         "wiki_records": len(wiki_records),
         "wiki_duplicates_dropped": wiki_duplicates,
         "out_of_scope": {
@@ -448,6 +466,22 @@ def summarize(report: dict) -> None:
         )
     if len(report["name_only_candidates"]) > 15:
         print(f"    ... {len(report['name_only_candidates']) - 15} more (see JSON)")
+    mastery = report["mastery_sources"]
+    print("\nmastery sources:")
+    for kind, count in mastery["by_kind"].items():
+        print(f"    {kind}: {count}")
+    print(f"    without points: {mastery['without_points']}")
+    print(
+        f"    nodes and Junctions: {mastery['star_chart_points']} points "
+        f"(reviewed maximum: {mastery['reviewed_maximum']})"
+    )
+    print(
+        "\nMASTERY SOURCE problems (would block a build): "
+        f"{len(mastery['problems'])}"
+    )
+    for problem in mastery["problems"]:
+        print(f"    {problem}")
+
     print("\nmatched items per category:")
     for category, count in sorted(report["matched_categories"].items()):
         print(f"    {category}: {count}")

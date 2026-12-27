@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -9,10 +10,14 @@ from tenno_ledger.models import (
     ExternalId,
     MasteryKind,
     MasteryPolicy,
+    MasterySource,
+    MasterySourceKind,
     RankUnlock,
     SourceReference,
 )
+from tenno_ledger.services.catalog import BUNDLED_SNAPSHOT_PATH
 from tenno_ledger.snapshot import (
+    SCHEMA_VERSION,
     ReductionReview,
     Snapshot,
     SnapshotParseError,
@@ -104,7 +109,7 @@ def test_bundled_resource_parses_and_validates() -> None:
     import importlib.resources
 
     resource = importlib.resources.files("tenno_ledger").joinpath(
-        "resources/catalog-v1.json"
+        BUNDLED_SNAPSHOT_PATH
     )
     snapshot = deserialize_snapshot(resource.read_text(encoding="utf-8"))
     assert validate_snapshot(snapshot) == ()
@@ -124,6 +129,10 @@ def test_bundled_resource_parses_and_validates() -> None:
     } <= categories
     subcategories = {item.subcategory for item in snapshot.items}
     assert {"zaw", "kitgun", "amp", "k_drive"} <= subcategories
+    # The fixtures build has only the reviewed Intrinsics.
+    assert {source.kind for source in snapshot.mastery_sources} == set(
+        MasterySourceKind
+    )
 
 
 def test_invalid_json_rejected() -> None:
@@ -198,9 +207,9 @@ def test_root_must_be_object() -> None:
 
 def test_wrong_schema_version_parses_but_fails_validation() -> None:
     payload = _payload()
-    payload["schema_version"] = 2
+    payload["schema_version"] = SCHEMA_VERSION + 1
     snapshot = deserialize_snapshot(_text(payload))
-    assert snapshot.schema_version == 2
+    assert snapshot.schema_version == SCHEMA_VERSION + 1
     rules = {v.rule for v in validate_snapshot(snapshot)}
     assert SnapshotRule.SCHEMA_VERSION in rules
 
@@ -251,3 +260,110 @@ def test_empty_reason_in_constructed_snapshot_fails_validation() -> None:
     )
     rules = {v.rule for v in validate_snapshot(snapshot)}
     assert SnapshotRule.REDUCTION_REVIEW in rules
+
+
+def sample_mastery_source(
+    identifier: str, *, external: str | None = None
+) -> MasterySource:
+    reference = SourceReference("wiki", identifier)
+    return MasterySource(
+        id=f"de:{identifier}",
+        kind=MasterySourceKind.NODE,
+        name=identifier,
+        group="Earth",
+        max_level=1,
+        points_per_level=24,
+        external_ids=(ExternalId("de", external or identifier),),
+        provenance={"name": reference},
+    )
+
+
+def _with_sources() -> Snapshot:
+    return build_snapshot(
+        [sample_item()],
+        [sample_source()],
+        generated_at="2026-08-26T12:00:00Z",
+        mastery_sources=[
+            sample_mastery_source("SolNode2"),
+            sample_mastery_source("SolNode1"),
+        ],
+    )
+
+
+def test_mastery_sources_round_trip_sorted_by_id() -> None:
+    snapshot = _with_sources()
+    assert [s.id for s in snapshot.mastery_sources] == ["de:SolNode1", "de:SolNode2"]
+    parsed = deserialize_snapshot(serialize(snapshot))
+    assert parsed == snapshot
+    assert validate_snapshot(parsed) == ()
+    assert serialize(parsed) == serialize(snapshot)
+
+
+@pytest.mark.parametrize(
+    ("mutate", "message"),
+    [
+        (lambda p: p.pop("mastery_sources"), "mastery_sources"),
+        (lambda p: p.__setitem__("mastery_sources", [1]), "must be an object"),
+        (lambda p: p["mastery_sources"][0].__setitem__("kind", "relay"), "enum"),
+        (lambda p: p["mastery_sources"][0].pop("group"), "group"),
+        (lambda p: p["mastery_sources"][0].__setitem__("name", ""), "name"),
+        (lambda p: p["mastery_sources"][0].__setitem__("max_level", 0), "max_level"),
+        (lambda p: p["mastery_sources"][0].__setitem__("max_level", 2), "max_level"),
+        (
+            lambda p: p["mastery_sources"][0].__setitem__("points_per_level", -1),
+            "points_per_level",
+        ),
+        (
+            lambda p: p["mastery_sources"][0].__setitem__("points_per_level", True),
+            "points_per_level",
+        ),
+        (lambda p: p["mastery_sources"][0].pop("external_ids"), "external_ids"),
+        (lambda p: p["mastery_sources"][0].pop("provenance"), "provenance"),
+    ],
+)
+def test_malformed_mastery_source_is_refused(mutate, message: str) -> None:
+    payload = json.loads(serialize(_with_sources()))
+    mutate(payload)
+    with pytest.raises(SnapshotParseError, match=message):
+        deserialize_snapshot(json.dumps(payload))
+
+
+@pytest.mark.parametrize(
+    ("sources", "rule"),
+    [
+        (
+            (sample_mastery_source("A"), sample_mastery_source("A", external="B")),
+            SnapshotRule.DUPLICATE_ID,
+        ),
+        (
+            (sample_mastery_source("A"), sample_mastery_source("B", external="A")),
+            SnapshotRule.DUPLICATE_EXTERNAL_ID,
+        ),
+        (
+            (sample_mastery_source("B"), sample_mastery_source("A")),
+            SnapshotRule.SOURCE_ORDER,
+        ),
+        (
+            (
+                replace(
+                    sample_mastery_source("A"),
+                    provenance={"name": SourceReference("html", "A")},
+                ),
+            ),
+            SnapshotRule.PROVENANCE,
+        ),
+    ],
+)
+def test_invalid_mastery_sources_fail_validation(sources, rule) -> None:
+    snapshot = replace(_with_sources(), mastery_sources=sources)
+    assert rule in {v.rule for v in validate_snapshot(snapshot)}
+
+
+def test_version_1_snapshot_is_reported_as_unsupported_version() -> None:
+    payload = _payload()
+    payload["schema_version"] = 1
+    del payload["mastery_sources"]
+    snapshot = deserialize_snapshot(_text(payload))
+    assert [v.rule for v in validate_snapshot(snapshot)] == [
+        SnapshotRule.SCHEMA_VERSION
+    ]

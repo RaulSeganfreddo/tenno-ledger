@@ -163,6 +163,47 @@ class UnlinkedRecord:
 
 
 @dataclass(frozen=True)
+class ReviewedIntrinsic:
+    """An Intrinsic class; no structured source lists them."""
+
+    identifier: str
+    name: str
+    group: str
+    max_level: int
+    points_per_level: int
+    reason: str
+    evidence: str
+
+
+@dataclass(frozen=True)
+class SourceAlias:
+    """An older identifier that stands for the same Mastery source."""
+
+    external_id: str
+    target_external_id: str
+    reason: str
+    evidence: str
+
+
+@dataclass(frozen=True)
+class MissionsWithoutMastery:
+    """Missions reviewed as awarding nothing, for one shared reason."""
+
+    identifiers: tuple[str, ...]
+    reason: str
+    evidence: str
+
+
+@dataclass(frozen=True)
+class StarChartMaximum:
+    """The points of all nodes and Junctions, as the game shows them."""
+
+    points: int
+    reason: str
+    evidence: str
+
+
+@dataclass(frozen=True)
 class Overrides:
     aliases: tuple[Alias, ...] = ()
     mastery_requirement_overrides: tuple[MasteryRequirementOverride, ...] = ()
@@ -178,6 +219,10 @@ class Overrides:
     gilded_companion_types: tuple[CompanionGildingType, ...] = ()
     reviewed_items: tuple[ReviewedItem, ...] = ()
     unlinked_de_records: tuple[UnlinkedRecord, ...] = ()
+    intrinsics: tuple[ReviewedIntrinsic, ...] = ()
+    source_aliases: tuple[SourceAlias, ...] = ()
+    missions_without_mastery: tuple[MissionsWithoutMastery, ...] = ()
+    star_chart_maximum: StarChartMaximum | None = None
 
     def gilded_types(self) -> frozenset[str]:
         return frozenset(entry.wiki_type.upper() for entry in self.gilded_companion_types)
@@ -322,6 +367,43 @@ def load_overrides(path: Path) -> Overrides:
         )
         for item in data.get("unlinked_de_records", [])
     )
+    intrinsics = tuple(
+        ReviewedIntrinsic(
+            identifier=item["identifier"],
+            name=item["name"],
+            group=item["group"],
+            max_level=item["max_level"],
+            points_per_level=item["points_per_level"],
+            reason=item["reason"],
+            evidence=item["evidence"],
+        )
+        for item in data.get("intrinsics", [])
+    )
+    source_aliases = tuple(
+        SourceAlias(
+            external_id=item["external_id"],
+            target_external_id=item["target_external_id"],
+            reason=item["reason"],
+            evidence=item["evidence"],
+        )
+        for item in data.get("source_aliases", [])
+    )
+    missions_without_mastery = tuple(
+        MissionsWithoutMastery(
+            identifiers=tuple(item["identifiers"]),
+            reason=item["reason"],
+            evidence=item["evidence"],
+        )
+        for item in data.get("missions_without_mastery", [])
+    )
+    raw_maximum = data.get("star_chart_maximum")
+    star_chart_maximum = None
+    if raw_maximum is not None:
+        star_chart_maximum = StarChartMaximum(
+            points=raw_maximum["points"],
+            reason=raw_maximum["reason"],
+            evidence=raw_maximum["evidence"],
+        )
     return Overrides(
         aliases=aliases,
         mastery_requirement_overrides=mastery_requirement_overrides,
@@ -337,4 +419,8 @@ def load_overrides(path: Path) -> Overrides:
         gilded_companion_types=gilded_companion_types,
         reviewed_items=reviewed_items,
         unlinked_de_records=unlinked_de_records,
+        intrinsics=intrinsics,
+        source_aliases=source_aliases,
+        missions_without_mastery=missions_without_mastery,
+        star_chart_maximum=star_chart_maximum,
     )

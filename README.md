@@ -62,8 +62,11 @@ your computer from the original sources. The same goes for the item images.
 
 ### Update the catalog
 
-When the game adds new equipment, run `git pull` and repeat the commands above.
-Updating never changes your saved progress.
+When the game adds new equipment, or after updating the application, run
+`git pull` and repeat the commands above. A new version can need a catalog in a
+new format; until you build it, the installed one stays in use and the
+application says at startup that it could not install the new one. Updating never
+changes your saved progress.
 
 The build stops if the game data contains something the rules do not recognize,
 instead of guessing how much Mastery it gives. An installed catalog keeps
@@ -149,6 +152,9 @@ Copyright (C) 2026 Raul Seganfreddo
 The code is released under the [GNU General Public License](LICENSE), version 3
 or, at your option, any later version (`GPL-3.0-or-later`). It comes without any
 warranty. Releases up to `v0.2.0` were published under the MIT license.
+
+Parts of this project were written with the help of Claude, an AI assistant by
+Anthropic.
 
 The license does not cover:
 

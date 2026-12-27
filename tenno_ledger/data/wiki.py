@@ -19,6 +19,21 @@ class WikiRecord:
     ignore_in_mastery_count: bool | None = None
 
 
+@dataclass(frozen=True)
+class MissionRecord:
+    """One row of the MissionDetails table of Module:Missions/data."""
+
+    internal_name: str | None  # None when the row carries no identifier
+    name: str
+    planet: str
+    type: str
+    mastery_exp: int
+
+
+class MissionModuleError(ValueError):
+    """The mission module cannot be read completely."""
+
+
 _KEY_OPEN = re.compile(
     r'^(\t+)(?:\["((?:[^"\\]|\\.)+)"\]|\[\'((?:[^\'\\]|\\.)+)\'\]|([A-Za-z_]\w*))\s*=\s*\{\s*$',
     re.M,
@@ -97,6 +112,156 @@ def parse_module(lua: str) -> list[WikiRecord]:
             )
         )
     return records
+
+
+_MISSIONS_OPEN = re.compile(
+    r'^[ \t]*\["MissionDetails"\][ \t]*=[ \t]*(?=\{)', re.M
+)
+# Only the Lua a data table needs. Anything else stops the parser.
+_LUA_TOKEN = re.compile(
+    r"(?P<space>\s+)"
+    r"|(?P<comment>--\[(?P<level>=*)\[.*?\](?P=level)\]|--(?!\[=*\[)[^\n]*)"
+    # Possessive, so that a very long string costs no backtracking memory.
+    r"""|(?P<string>"[^"\\\n]*+(?:\\.[^"\\\n]*+)*+\""""
+    r"""|'[^'\\\n]*+(?:\\.[^'\\\n]*+)*+')"""
+    r"|(?P<number>-?\d+(?:\.\d+)?(?![\w.]))"
+    r"|(?P<word>[A-Za-z_]\w*)"
+    r"|(?P<punct>[{}\[\]=,])",
+    re.S,
+)
+_LUA_ESCAPES = {"\\": "\\", '"': '"', "'": "'", "n": "\n", "t": "\t"}
+
+
+class _LuaReader:
+    """Read the tokens of a Lua table, skipping spaces and comments."""
+
+    def __init__(self, text: str, position: int) -> None:
+        self._text = text
+        self._position = position
+
+    def error(self, message: str) -> MissionModuleError:
+        line = self._text.count("\n", 0, self._position) + 1
+        return MissionModuleError(f"line {line}: {message}")
+
+    def next(self) -> tuple[str, str]:
+        """Return (kind, text) of the next meaningful token."""
+        while self._position < len(self._text):
+            match = _LUA_TOKEN.match(self._text, self._position)
+            if match is None:
+                raise self.error("unexpected Lua syntax")
+            self._position = match.end()
+            if match.lastgroup not in ("space", "comment"):
+                return match.lastgroup, match.group()
+        raise self.error("the module ends inside the MissionDetails table")
+
+    def expect(self, punctuation: str) -> None:
+        text = self.next()[1]
+        if text != punctuation:
+            raise self.error(f"expected {punctuation!r}, got {text[:40]!r}")
+
+    def value(self) -> tuple[str, str]:
+        """Read one field value; a nested table is skipped as a whole."""
+        kind, text = self.next()
+        if kind in ("string", "number") or text in ("true", "false"):
+            return kind, text
+        if text != "{":
+            raise self.error(f"unexpected field value {text[:40]!r}")
+        depth = 1
+        while depth:
+            token = self.next()[1]
+            depth += (token == "{") - (token == "}")
+        return "table", "{"
+
+
+def parse_missions(lua: str) -> list[MissionRecord]:
+    """Read every row of the MissionDetails table, or fail.
+
+    Points are summed against a reviewed maximum and a missing row would
+    make a completed mission unknown, so nothing is skipped: every element
+    of the table must be a complete row. Commented-out rows are not part
+    of the table.
+    """
+    opens = list(_MISSIONS_OPEN.finditer(lua))
+    if len(opens) != 1:
+        raise MissionModuleError(
+            f"expected one MissionDetails table, found {len(opens)}"
+        )
+    reader = _LuaReader(lua, opens[0].end())
+    reader.expect("{")
+    records: list[MissionRecord] = []
+    while True:
+        text = reader.next()[1]
+        if text == "}":
+            break
+        if text != "{":
+            raise reader.error(f"expected a mission row, got {text[:40]!r}")
+        records.append(_mission_row(reader))
+        separator = reader.next()[1]
+        if separator == "}":
+            break
+        if separator != ",":
+            raise reader.error(f"expected ',' after a row, got {separator[:40]!r}")
+    # A stray closing brace would end the table early and drop the rows
+    # after it: what follows the table must not look like another row.
+    kind, text = reader.next()
+    if text == ",":
+        kind, text = reader.next()
+    if kind != "word" and text not in ("}", "["):
+        raise reader.error("the MissionDetails table ends before its last row")
+    if not records:
+        raise MissionModuleError("the MissionDetails table has no rows")
+    return records
+
+
+def _mission_row(reader: _LuaReader) -> MissionRecord:
+    """Read one row whose opening brace was already consumed."""
+    fields: dict[str, tuple[str, str]] = {}
+    while True:
+        kind, key = reader.next()
+        if key == "}":
+            break
+        if kind != "word":
+            raise reader.error(f"expected a field name, got {key[:40]!r}")
+        reader.expect("=")
+        if key in fields:
+            raise reader.error(f"field {key} appears twice in one row")
+        fields[key] = reader.value()
+        separator = reader.next()[1]
+        if separator == "}":
+            break
+        if separator != ",":
+            raise reader.error(f"expected ',' after {key}, got {separator[:40]!r}")
+
+    def string(key: str) -> str:
+        kind, text = fields.get(key, ("missing", ""))
+        if kind != "string":
+            raise reader.error(f"a mission row needs a string {key}")
+
+        def unescape(match: re.Match) -> str:
+            if match.group(1) not in _LUA_ESCAPES:
+                raise reader.error(f"unsupported escape in {key}")
+            return _LUA_ESCAPES[match.group(1)]
+
+        return re.sub(r"\\(.)", unescape, text[1:-1], flags=re.S)
+
+    def required_string(key: str) -> str:
+        value = string(key)
+        if not value:
+            raise reader.error(f"a mission row has an empty {key}")
+        return value
+
+    name = required_string("Name")
+    kind, points = fields.get("MasteryExp", ("missing", ""))
+    if kind != "number" or re.fullmatch(r"[0-9]{1,9}", points) is None:
+        raise reader.error(f"mission {name!r} needs a non-negative integer MasteryExp")
+    internal_name = string("InternalName") if "InternalName" in fields else ""
+    return MissionRecord(
+        internal_name=internal_name or None,
+        name=name,
+        planet=required_string("Planet"),
+        type=required_string("Type"),
+        mastery_exp=int(points),
+    )
 
 
 def _clean_lua_value(value: str) -> str:

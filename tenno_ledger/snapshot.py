@@ -20,12 +20,14 @@ from tenno_ledger.models import (
     ExternalId,
     MasteryKind,
     MasteryPolicy,
+    MasterySource,
+    MasterySourceKind,
     RankUnlock,
     SourceReference,
 )
 from tenno_ledger.timeutil import is_utc_timestamp, utc_now
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 ALLOWED_PROVENANCE_SOURCES = frozenset({"de", "wiki", "reviewed"})
 
@@ -37,6 +39,7 @@ class SnapshotRule(StrEnum):
     DUPLICATE_ID = "duplicate_id"
     DUPLICATE_EXTERNAL_ID = "duplicate_external_id"
     ITEM_ORDER = "item_order"
+    SOURCE_ORDER = "source_order"
     POLICY_VALUES = "policy_values"
     INVALID_VALUE = "invalid_value"
     PROVENANCE = "provenance"
@@ -81,6 +84,8 @@ class Snapshot:
     sources: tuple[SourceMetadata, ...]
     items: tuple[CatalogItem, ...]
     reduction_review: ReductionReview | None = None
+    # Non-item sources of Mastery; "sources" above is where the data came from.
+    mastery_sources: tuple[MasterySource, ...] = ()
 
 
 def build_snapshot(
@@ -88,8 +93,9 @@ def build_snapshot(
     sources: Iterable[SourceMetadata],
     generated_at: str | None = None,
     reduction_review: ReductionReview | None = None,
+    mastery_sources: Iterable[MasterySource] = (),
 ) -> Snapshot:
-    """Sort items by id and wrap them in a Snapshot."""
+    """Sort items and mastery sources by id and wrap them in a Snapshot."""
     if generated_at is None:
         generated_at = utc_now()
     return Snapshot(
@@ -98,6 +104,9 @@ def build_snapshot(
         sources=tuple(sources),
         items=tuple(sorted(items, key=lambda item: item.id)),
         reduction_review=reduction_review,
+        mastery_sources=tuple(
+            sorted(mastery_sources, key=lambda source: source.id)
+        ),
     )
 
 
@@ -134,11 +143,31 @@ def item_to_dict(item: CatalogItem) -> dict:
     data["external_ids"] = [
         _external_id_to_dict(external_id) for external_id in item.external_ids
     ]
-    data["provenance"] = {
-        field: {"source": reference.source, "external_id": reference.external_id}
-        for field, reference in sorted(item.provenance.items())
-    }
+    data["provenance"] = _provenance_to_dict(item.provenance)
     return data
+
+
+def mastery_source_to_dict(source: MasterySource) -> dict:
+    """Serialize a MasterySource into the snapshot contract shape."""
+    return {
+        "id": source.id,
+        "kind": source.kind.value,
+        "name": source.name,
+        "group": source.group,
+        "max_level": source.max_level,
+        "points_per_level": source.points_per_level,
+        "external_ids": [
+            _external_id_to_dict(external_id) for external_id in source.external_ids
+        ],
+        "provenance": _provenance_to_dict(source.provenance),
+    }
+
+
+def _provenance_to_dict(provenance: Mapping[str, SourceReference]) -> dict:
+    return {
+        field: {"source": reference.source, "external_id": reference.external_id}
+        for field, reference in sorted(provenance.items())
+    }
 
 
 def serialize(snapshot: Snapshot) -> str:
@@ -148,6 +177,9 @@ def serialize(snapshot: Snapshot) -> str:
         "generated_at": snapshot.generated_at,
         "sources": [_source_to_dict(source) for source in snapshot.sources],
         "items": [item_to_dict(item) for item in snapshot.items],
+        "mastery_sources": [
+            mastery_source_to_dict(source) for source in snapshot.mastery_sources
+        ],
     }
     if snapshot.reduction_review is not None:
         payload["reduction_review"] = {
@@ -267,7 +299,55 @@ def validate_snapshot(snapshot: Snapshot) -> tuple[SnapshotViolation, ...]:
                     f"counted item {item.id} has kind none",
                 )
             )
+    violations.extend(_validate_mastery_sources(snapshot.mastery_sources))
     return tuple(violations)
+
+
+def _validate_mastery_sources(
+    mastery_sources: tuple[MasterySource, ...],
+) -> list[SnapshotViolation]:
+    violations: list[SnapshotViolation] = []
+    ids = [source.id for source in mastery_sources]
+    duplicates = sorted(
+        source_id for source_id, count in Counter(ids).items() if count > 1
+    )
+    if duplicates:
+        violations.append(
+            SnapshotViolation(
+                SnapshotRule.DUPLICATE_ID,
+                f"duplicate mastery source ids: {duplicates}",
+            )
+        )
+    if ids != sorted(ids):
+        violations.append(
+            SnapshotViolation(
+                SnapshotRule.SOURCE_ORDER, "mastery sources are not sorted by id"
+            )
+        )
+    seen_external: set[tuple[str, str]] = set()
+    for source in mastery_sources:
+        for external_id in source.external_ids:
+            pair = (external_id.source, external_id.external_id)
+            if pair in seen_external:
+                violations.append(
+                    SnapshotViolation(
+                        SnapshotRule.DUPLICATE_EXTERNAL_ID,
+                        f"duplicate external id {pair} on {source.id}",
+                    )
+                )
+            seen_external.add(pair)
+        for field, reference in source.provenance.items():
+            if (
+                reference.source not in ALLOWED_PROVENANCE_SOURCES
+                or not reference.external_id
+            ):
+                violations.append(
+                    SnapshotViolation(
+                        SnapshotRule.PROVENANCE,
+                        f"invalid provenance for {source.id}.{field}",
+                    )
+                )
+    return violations
 
 
 def _external_id_to_dict(external_id: ExternalId) -> dict:
@@ -295,10 +375,7 @@ def source_to_dict(source: SourceMetadata) -> dict:
 def provenance_to_json(provenance: Mapping[str, SourceReference]) -> str:
     """Serialize a provenance map into stable JSON for database storage."""
     return json.dumps(
-        {
-            field: {"source": reference.source, "external_id": reference.external_id}
-            for field, reference in sorted(provenance.items())
-        },
+        _provenance_to_dict(provenance),
         sort_keys=True,
         ensure_ascii=False,
     )
@@ -330,6 +407,13 @@ def deserialize_snapshot(text: str) -> Snapshot:
             )
         sources = _parse_sources(payload, "snapshot")
         items = _parse_items(payload, "snapshot")
+        # Another version has no readable mastery sources: leave them out so
+        # that validate_snapshot() reports the version, not a missing field.
+        mastery_sources = (
+            _parse_mastery_sources(payload, "snapshot")
+            if schema_version == SCHEMA_VERSION
+            else ()
+        )
         reduction_review = _parse_reduction_review(payload, "snapshot")
     except JsonShapeError as exc:
         raise SnapshotParseError(str(exc)) from exc
@@ -339,6 +423,7 @@ def deserialize_snapshot(text: str) -> Snapshot:
         sources=sources,
         items=items,
         reduction_review=reduction_review,
+        mastery_sources=mastery_sources,
     )
 
 
@@ -413,6 +498,45 @@ def _parse_item(raw: dict, ctx: str) -> CatalogItem:
         wiki_page=optional_str(raw, "wiki_page", ctx),
         icon_id=optional_str(raw, "icon_id", ctx),
     )
+
+
+def _parse_mastery_sources(payload: dict, ctx: str) -> tuple[MasterySource, ...]:
+    raw_sources = require_list(payload, "mastery_sources", ctx)
+    sources: list[MasterySource] = []
+    for index, raw in enumerate(raw_sources):
+        source_ctx = f"{ctx}.mastery_sources[{index}]"
+        if not isinstance(raw, dict):
+            raise JsonShapeError(f"{source_ctx} must be an object")
+        sources.append(_parse_mastery_source(raw, source_ctx))
+    return tuple(sources)
+
+
+def _parse_mastery_source(raw: dict, ctx: str) -> MasterySource:
+    kind_value = require_str(raw, "kind", ctx)
+    try:
+        kind = MasterySourceKind(kind_value)
+    except ValueError as exc:
+        raise JsonShapeError(f"{ctx} has an unknown enum value: {exc}") from exc
+    source_id = require_str(raw, "id", ctx)
+    name = require_str(raw, "name", ctx)
+    group = require_str(raw, "group", ctx)
+    max_level = require_int(raw, "max_level", ctx, minimum=1)
+    points_per_level = require_int(raw, "points_per_level", ctx, minimum=0)
+    external_ids = _parse_external_ids(raw, ctx)
+    provenance = _parse_provenance(raw, ctx)
+    try:
+        return MasterySource(
+            id=source_id,
+            kind=kind,
+            name=name,
+            group=group,
+            max_level=max_level,
+            points_per_level=points_per_level,
+            external_ids=external_ids,
+            provenance=provenance,
+        )
+    except ValueError as exc:
+        raise JsonShapeError(f"{ctx} is invalid: {exc}") from exc
 
 
 def _parse_policy(raw, ctx: str) -> MasteryPolicy:

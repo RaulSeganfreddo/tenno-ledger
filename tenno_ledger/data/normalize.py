@@ -1,7 +1,9 @@
 import re
+from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 
+from tenno_ledger.data.missions import build_mastery_sources, intrinsic_sources
 from tenno_ledger.data.overrides import (
     EMPTY_OVERRIDES,
     Alias,
@@ -10,14 +12,15 @@ from tenno_ledger.data.overrides import (
     ReviewedItem,
     UnlinkedRecord,
 )
-from tenno_ledger.data.public_export import DeRecord
-from tenno_ledger.data.wiki import WikiRecord
+from tenno_ledger.data.public_export import DeRecord, RegionRecord
+from tenno_ledger.data.wiki import MissionRecord, WikiRecord
 from tenno_ledger.models import (
     CatalogItem,
     CreditGate,
     ExternalId,
     MasteryKind,
     MasteryPolicy,
+    MasterySourceKind,
     RankUnlock,
     SourceReference,
 )
@@ -694,6 +697,17 @@ class UnclassifiedRecordsError(NormalizationError):
         )
 
 
+class MasterySourceError(NormalizationError):
+    """The Star Chart sources and the reviewed entries do not agree."""
+
+    def __init__(self, problems: Iterable[str]) -> None:
+        self.problems = tuple(problems)
+        super().__init__(
+            f"{len(self.problems)} mastery source problems: "
+            + "; ".join(self.problems)
+        )
+
+
 class SnapshotValidationError(NormalizationError):
     """The assembled snapshot breaks a validation rule."""
 
@@ -716,6 +730,9 @@ class CatalogCandidate:
     reviewed_item_count: int
     wiki_duplicates_dropped: int
     identical_de_duplicates_dropped: int
+    node_count: int
+    junction_count: int
+    intrinsic_count: int
 
 
 def build_catalog_candidate(
@@ -725,6 +742,7 @@ def build_catalog_candidate(
     sources: Iterable[SourceMetadata],
     *,
     generated_at: str | None = None,
+    star_chart: tuple[Iterable[RegionRecord], Iterable[MissionRecord]] | None = None,
 ) -> CatalogCandidate:
     """Build and validate one complete catalog candidate.
 
@@ -739,6 +757,10 @@ def build_catalog_candidate(
     identities, a normalization failure on one record, records without
     a reviewed disposition, and validation violations. A normalization
     failure is reported before the unclassified check runs.
+
+    ``star_chart`` is (regions, missions). Without it, as in the fixtures
+    build, the only mastery sources are the reviewed Intrinsics and the
+    Star Chart maximum is not checked.
     """
     dedupe = dedupe_de_records(de_records)
     if dedupe.conflicts:
@@ -820,7 +842,21 @@ def build_catalog_candidate(
             )
         items.append(reviewed_catalog_item(entry))
 
-    snapshot = build_snapshot(items, sources, generated_at=generated_at)
+    if star_chart is None:
+        mastery_sources = intrinsic_sources(overrides)
+    else:
+        built = build_mastery_sources(*star_chart, overrides)
+        if built.problems:
+            raise MasterySourceError(built.problems)
+        mastery_sources = built.sources
+    kinds = Counter(source.kind for source in mastery_sources)
+
+    snapshot = build_snapshot(
+        items,
+        sources,
+        generated_at=generated_at,
+        mastery_sources=mastery_sources,
+    )
     violations = validate_snapshot(snapshot)
     if violations:
         raise SnapshotValidationError(violations)
@@ -833,4 +869,7 @@ def build_catalog_candidate(
         reviewed_item_count=len(overrides.reviewed_items),
         wiki_duplicates_dropped=wiki_duplicates,
         identical_de_duplicates_dropped=len(dedupe.identical_duplicates),
+        node_count=kinds[MasterySourceKind.NODE],
+        junction_count=kinds[MasterySourceKind.JUNCTION],
+        intrinsic_count=kinds[MasterySourceKind.INTRINSIC],
     )

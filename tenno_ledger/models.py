@@ -67,6 +67,42 @@ class MasteryPolicy:
             )
 
 
+class MasterySourceKind(StrEnum):
+    """Which non-item source awards Mastery."""
+
+    NODE = "node"
+    JUNCTION = "junction"
+    INTRINSIC = "intrinsic"
+
+
+@dataclass(frozen=True)
+class MasterySource:
+    """A non-item source of Mastery: a node, a Junction, or an Intrinsic.
+
+    A source that awards nothing is kept with zero points, so a known
+    mission without Mastery is never confused with an unknown one.
+    """
+
+    id: str
+    kind: MasterySourceKind
+    name: str
+    group: str  # star system, "Railjack", or "Drifter"
+    max_level: int
+    points_per_level: int
+    external_ids: tuple[ExternalId, ...]
+    provenance: Mapping[str, SourceReference]
+
+    def __post_init__(self) -> None:
+        if self.max_level < 1:
+            raise ValueError(f"max_level must be at least 1, got {self.max_level}")
+        if self.kind is not MasterySourceKind.INTRINSIC and self.max_level != 1:
+            raise ValueError(f"a {self.kind} has max_level 1, got {self.max_level}")
+        if self.points_per_level < 0:
+            raise ValueError(
+                f"points_per_level must be non-negative, got {self.points_per_level}"
+            )
+
+
 @dataclass(frozen=True)
 class CatalogItem:
     """A normalized catalog item."""

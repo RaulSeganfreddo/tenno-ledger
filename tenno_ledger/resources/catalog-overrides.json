@@ -319,5 +319,151 @@
       "reason": "The Wiki counts the Dark Split-Sword once through its unflagged Heavy Blade entry, while the aliased entry carries the ignore flag. The DE HybridWeapon record is one weapon and does award Mastery.",
       "evidence": "https://wiki.warframe.com/w/Dark_Split-Sword"
     }
-  ]
+  ],
+  "intrinsics": [
+    {
+      "identifier": "LPS_PILOTING",
+      "name": "Piloting",
+      "group": "Railjack",
+      "max_level": 10,
+      "points_per_level": 1500,
+      "reason": "Railjack Intrinsics are in no structured source; each rank awards 1,500 Mastery, up to rank 10.",
+      "evidence": "https://wiki.warframe.com/w/Railjack/Intrinsics"
+    },
+    {
+      "identifier": "LPS_GUNNERY",
+      "name": "Gunnery",
+      "group": "Railjack",
+      "max_level": 10,
+      "points_per_level": 1500,
+      "reason": "Railjack Intrinsics are in no structured source; each rank awards 1,500 Mastery, up to rank 10.",
+      "evidence": "https://wiki.warframe.com/w/Railjack/Intrinsics"
+    },
+    {
+      "identifier": "LPS_ENGINEERING",
+      "name": "Engineering",
+      "group": "Railjack",
+      "max_level": 10,
+      "points_per_level": 1500,
+      "reason": "Railjack Intrinsics are in no structured source; each rank awards 1,500 Mastery, up to rank 10.",
+      "evidence": "https://wiki.warframe.com/w/Railjack/Intrinsics"
+    },
+    {
+      "identifier": "LPS_TACTICAL",
+      "name": "Tactical",
+      "group": "Railjack",
+      "max_level": 10,
+      "points_per_level": 1500,
+      "reason": "Railjack Intrinsics are in no structured source; each rank awards 1,500 Mastery, up to rank 10.",
+      "evidence": "https://wiki.warframe.com/w/Railjack/Intrinsics"
+    },
+    {
+      "identifier": "LPS_COMMAND",
+      "name": "Command",
+      "group": "Railjack",
+      "max_level": 10,
+      "points_per_level": 1500,
+      "reason": "Railjack Intrinsics are in no structured source; each rank awards 1,500 Mastery, up to rank 10.",
+      "evidence": "https://wiki.warframe.com/w/Railjack/Intrinsics"
+    },
+    {
+      "identifier": "LPS_DRIFT_RIDING",
+      "name": "Riding",
+      "group": "Drifter",
+      "max_level": 10,
+      "points_per_level": 1500,
+      "reason": "Drifter Intrinsics are in no structured source; each rank awards 1,500 Mastery, up to rank 10.",
+      "evidence": "https://wiki.warframe.com/w/Drifter/Intrinsics"
+    },
+    {
+      "identifier": "LPS_DRIFT_COMBAT",
+      "name": "Combat",
+      "group": "Drifter",
+      "max_level": 10,
+      "points_per_level": 1500,
+      "reason": "Drifter Intrinsics are in no structured source; each rank awards 1,500 Mastery, up to rank 10.",
+      "evidence": "https://wiki.warframe.com/w/Drifter/Intrinsics"
+    },
+    {
+      "identifier": "LPS_DRIFT_OPPORTUNITY",
+      "name": "Opportunity",
+      "group": "Drifter",
+      "max_level": 10,
+      "points_per_level": 1500,
+      "reason": "Drifter Intrinsics are in no structured source; each rank awards 1,500 Mastery, up to rank 10.",
+      "evidence": "https://wiki.warframe.com/w/Drifter/Intrinsics"
+    },
+    {
+      "identifier": "LPS_DRIFT_ENDURANCE",
+      "name": "Endurance",
+      "group": "Drifter",
+      "max_level": 10,
+      "points_per_level": 1500,
+      "reason": "Drifter Intrinsics are in no structured source; each rank awards 1,500 Mastery, up to rank 10.",
+      "evidence": "https://wiki.warframe.com/w/Drifter/Intrinsics"
+    }
+  ],
+  "source_aliases": [
+    {
+      "external_id": "PlutoToSednaJunction",
+      "target_external_id": "ErisToSednaJunction",
+      "reason": "The Sedna Junction moved from Pluto to Eris, so both identifiers stand for the same Junction.",
+      "evidence": "https://wiki.warframe.com/w/Junction"
+    }
+  ],
+  "missions_without_mastery": [
+    {
+      "identifiers": [
+        "EventNode0",
+        "EventNode12",
+        "EventNode17",
+        "EventNode18",
+        "EventNode2",
+        "EventNode24",
+        "EventNode25",
+        "EventNode26",
+        "EventNode27",
+        "EventNode34",
+        "EventNode35",
+        "EventNode37",
+        "EventNode38",
+        "EventNode5",
+        "EventNode8",
+        "SettlementNode13",
+        "SettlementNode5",
+        "SettlementNode8",
+        "SettlementNode9",
+        "SolNode110",
+        "SolNode221",
+        "SolNode222",
+        "SolNode227",
+        "SolNode254",
+        "SolNode255",
+        "SolNode256",
+        "SolNode35",
+        "SolNode37",
+        "SolNode44",
+        "SolNode47",
+        "SolNode54",
+        "SolNode7",
+        "SolNode71",
+        "SolNode761",
+        "SolNode762",
+        "SolNode763",
+        "SolNode764",
+        "SolNode80",
+        "SolNode86",
+        "SolNode860",
+        "SolNode901",
+        "SolNode91"
+      ],
+      "reason": "Event, settlement, and older missions that the Wiki module does not list. They award no Mastery: on 2026-12-27 the in-game Mastery totals were equal to totals computed without them.",
+      "evidence": "In-game Mastery breakdown of 2026-12-27 ; https://wiki.warframe.com/w/Module:Missions/data"
+    }
+  ],
+  "star_chart_maximum": {
+    "points": 29569,
+    "reason": "Maximum of the Star Chart (nodes and Junctions) that the in-game profile showed on 2026-12-27. A different sum means the sources changed and the maximum must be reviewed again.",
+    "evidence": "In-game profile, Mastery breakdown, 2026-12-27"
+  }
 }

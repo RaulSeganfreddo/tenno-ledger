@@ -15,7 +15,7 @@ from tenno_ledger.snapshot import (
 )
 from tenno_ledger.timeutil import utc_now
 
-BUNDLED_SNAPSHOT_PATH = "resources/catalog-v1.json"
+BUNDLED_SNAPSHOT_PATH = "resources/catalog-v2.json"
 
 # A candidate may only deactivate this many installed items without an
 # explicit reviewed acknowledgement, expressed as a floor and a share of
@@ -125,6 +125,8 @@ def install_bundled_catalog(
         raise InvalidSnapshotError(detail)
     if not snapshot.items:
         raise InvalidSnapshotError("snapshot contains no items")
+    # snapshot.mastery_sources is validated above but not stored: its tables
+    # come with migration 002.
     diff = diff_snapshot(connection, snapshot)
     if diff.conflicted:
         raise CatalogConflictError(

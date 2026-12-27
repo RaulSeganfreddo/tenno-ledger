@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 from tenno_ledger.models import (
@@ -6,6 +8,8 @@ from tenno_ledger.models import (
     ExternalId,
     MasteryKind,
     MasteryPolicy,
+    MasterySource,
+    MasterySourceKind,
     RankUnlock,
     SourceReference,
 )
@@ -135,7 +139,7 @@ def test_first_install_populates_catalog_and_metadata(conn) -> None:
     snapshot_row = conn.execute(
         "SELECT * FROM catalog_snapshots WHERE sha256 = ?", (result.sha256,)
     ).fetchone()
-    assert snapshot_row["schema_version"] == 1
+    assert snapshot_row["schema_version"] == 2
     assert snapshot_row["generated_at"] == "2026-08-26T12:00:00Z"
     assert snapshot_row["applied_at"].endswith("Z")
     assert "example.invalid" in snapshot_row["source_metadata_json"]
@@ -448,3 +452,39 @@ def test_missing_bundled_snapshot_is_a_catalog_error(conn, monkeypatch) -> None:
     )
     with pytest.raises(BundledSnapshotMissing, match="missing or unreadable"):
         install_bundled_catalog(conn)
+
+
+def test_mastery_sources_are_not_installed_and_progress_is_untouched(conn) -> None:
+    source = MasterySource(
+        id="de:SolNode1",
+        kind=MasterySourceKind.NODE,
+        name="Alpha",
+        group="Earth",
+        max_level=1,
+        points_per_level=24,
+        external_ids=(ExternalId("de", "SolNode1"),),
+        provenance={"name": SourceReference("wiki", "SolNode1")},
+    )
+    snapshot = build_snapshot(
+        [make_item(ITEM_X, name="X")],
+        [SourceMetadata("de-public-export", "", "r1", "2026-08-26T00:00:00Z", "a")],
+        generated_at="2026-08-26T12:00:00Z",
+        mastery_sources=[source],
+    )
+    seed_progress(conn)
+    before = progress_snapshot(conn)
+
+    result = install_bundled_catalog(conn, snapshot_text=serialize(snapshot))
+
+    assert result.diff.added == (ITEM_X,)
+    assert progress_snapshot(conn) == before
+    ids = [row["id"] for row in conn.execute("SELECT id FROM catalog_items")]
+    assert ids == [ITEM_X]
+
+
+def test_version_1_snapshot_is_refused_for_its_version(conn) -> None:
+    payload = json.loads(snapshot_text([make_item(ITEM_X)]))
+    payload["schema_version"] = 1
+    del payload["mastery_sources"]
+    with pytest.raises(InvalidSnapshotError, match="schema_version 1, expected 2"):
+        install_bundled_catalog(conn, snapshot_text=json.dumps(payload))
