@@ -25,14 +25,10 @@ from PySide6.QtWidgets import (
 from tenno_ledger.db import DatabaseError, ProgressValidationError
 from tenno_ledger.models import MasterySourceKind
 from tenno_ledger.services import profile_import
+from tenno_ledger.ui.star_chart import KIND_LABELS
 
 _COLUMNS = ("Item", "Category", "Current rank", "New rank", "Also set")
 _SOURCE_COLUMNS = ("Name", "Type", "Group", "Current", "New")
-_KIND_LABELS = {
-    MasterySourceKind.NODE: "Mission",
-    MasterySourceKind.JUNCTION: "Junction",
-    MasterySourceKind.INTRINSIC: "Intrinsic",
-}
 _NOT_CHANGED = "No data was changed."
 # A crafted file can hold millions of unknown identifiers; showing them all
 # would exhaust the memory.
@@ -122,7 +118,7 @@ class ProfileImportDialog(QDialog):
             [
                 (
                     change.row.name,
-                    _KIND_LABELS[change.row.kind],
+                    KIND_LABELS[change.row.kind],
                     change.row.group,
                     _progress_text(
                         change.row, change.row.level, change.row.steel_path

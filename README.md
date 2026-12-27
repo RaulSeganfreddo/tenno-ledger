@@ -12,7 +12,10 @@ closest to done. Your progress stays on your computer.
 
 - Covers every kind of equipment that gives Mastery, including rank-40 weapons,
   modular equipment, and the Plexus: 828 items as of December 2026.
-- Imports your ranks from a saved copy of your Warframe profile.
+- Imports your ranks, Star Chart missions, Junctions, and Intrinsics from a saved
+  copy of your Warframe profile.
+- Adds them up to your account Mastery and shows how far the next Mastery Rank is,
+  and which missions still give Mastery, also on the Steel Path.
 - Edits can be undone until you close the application. Progress can be exported
   and restored as JSON.
 - Never connects to the internet while it runs. Only the setup tools below do.
@@ -75,7 +78,8 @@ for the new item. If it happens to you, please open an issue with the error.
 
 ## Using the interface
 
-- **Dashboard** shows tracked equipment Mastery, progress per category, and the
+- **Dashboard** shows your account Mastery and the distance to the next Mastery
+  Rank after an import, tracked equipment Mastery, progress per category, and the
   items closest to being mastered.
 - **Catalog** shows the items as a grid of cards or as a list. The sidebar picks
   a category; the search box, the state buttons, and the Show and Sort boxes
@@ -83,11 +87,13 @@ for the new item. If it happens to you, please open an issue with the error.
 - Selecting an item opens it in the side panel. Edits are saved at once, and
   **Edit → Undo** takes them back. Selecting several items with Ctrl or Shift
   offers the same actions for all of them.
+- **Star Chart** lists the missions, Junctions, and Intrinsics that give Mastery,
+  by star system, with a filter for what you still have to do. It is read-only.
 - **Settings** switches between the dark and light theme, and exports or restores
   personal progress.
 
 Shortcuts: Ctrl+F searches, Ctrl+M marks the selection as mastered, Ctrl+Z
-undoes, Ctrl+1 and Ctrl+2 switch between Dashboard and Catalog.
+undoes, Ctrl+1, Ctrl+2, and Ctrl+3 open Dashboard, Catalog, and Star Chart.
 
 ## Import a Warframe profile
 
@@ -109,9 +115,10 @@ An import only raises ranks and creates a database backup first. It does not
 change which items you own, because the profile does not contain that. Items
 that need gilding are assumed to be gilded.
 
-It also saves your completed Star Chart missions, Junctions, and Intrinsics,
-which the Dashboard does not show yet. Exports include them; restoring an export
-made by an older version leaves them as they are.
+It also saves your completed Star Chart missions, Junctions, and Intrinsics. They
+appear on the Star Chart page and in the account total on the Dashboard, and they
+change only when you import again. Exports include them; restoring an export made
+by an older version leaves them as they are.
 
 The saved page contains your account ID, display name, and clan: do not share
 it, and delete it when you no longer need it.
@@ -121,9 +128,10 @@ shown after the import. Settings lists both folders.
 
 ## Limits
 
-- It counts equipment only. Star Chart missions, Junctions, and Intrinsics also
-  give Mastery, so the total is not your account Mastery and does not tell you
-  how far the next Mastery Rank is.
+- Account Mastery appears only after an import, and is as recent as that import
+  and your own edits. If the profile holds something the catalog does not know,
+  the total is shown as "at least".
+- Reaching the points is not reaching the rank: the game also asks for its test.
 - It does not know whether an item can currently be obtained.
 
 ## Development

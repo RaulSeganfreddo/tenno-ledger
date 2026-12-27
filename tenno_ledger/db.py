@@ -13,6 +13,7 @@ from tenno_ledger.mastery import (
     minimum_forma_count,
     progress_violations,
     source_earned,
+    source_maximum,
     source_violations,
 )
 from tenno_ledger.models import (
@@ -678,7 +679,8 @@ def mastery_totals(connection: sqlite3.Connection) -> MasteryTotals:
             tracked_items += 1
             tracked_mastery += maximum_mastery(policy)
         rank = row["highest_credited_rank"] if has_progress else 0
-        earned = earned_mastery(policy, rank)
+        # A restored rank above the maximum counts as the maximum.
+        earned = min(earned_mastery(policy, rank), maximum_mastery(policy))
         if active:
             earned_active += earned
         else:
@@ -948,20 +950,75 @@ def credited_equipment_mastery(connection: sqlite3.Connection) -> int:
     """Equipment Mastery the game credited, for Account Mastery.
 
     Unlike mastery_totals() this includes ignored items: ignoring one only
-    hides it here. Inactive items count too.
+    hides it here. Inactive items count too. A restored rank above the
+    item's maximum counts as the maximum.
     """
+    total = 0
+    for row in connection.execute(
+        """
+        SELECT c.mastery_kind, c.max_rank, c.points_per_rank,
+               c.credit_gate, c.rank_unlock, p.highest_credited_rank
+        FROM user_item_progress AS p
+        JOIN catalog_items AS c ON c.id = p.item_id
+        WHERE c.is_mastery_counted = 1
+        """
+    ):
+        policy = _policy_from_row(row)
+        total += min(
+            earned_mastery(policy, row["highest_credited_rank"]),
+            maximum_mastery(policy),
+        )
+    return total
+
+
+def equipment_maximum(connection: sqlite3.Connection) -> int:
+    """Mastery of all active counted equipment, ignored items included."""
     return sum(
-        earned_mastery(_policy_from_row(row), row["highest_credited_rank"])
+        maximum_mastery(_policy_from_row(row))
         for row in connection.execute(
             """
-            SELECT c.mastery_kind, c.max_rank, c.points_per_rank,
-                   c.credit_gate, c.rank_unlock, p.highest_credited_rank
-            FROM user_item_progress AS p
-            JOIN catalog_items AS c ON c.id = p.item_id
-            WHERE c.is_mastery_counted = 1
+            SELECT mastery_kind, max_rank, points_per_rank, credit_gate,
+                   rank_unlock
+            FROM catalog_items
+            WHERE is_mastery_counted = 1 AND is_active = 1
             """
         )
     )
+
+
+def gilded_item_count(connection: sqlite3.Connection) -> int:
+    """Counted items whose credited rank rests on having been gilded."""
+    return connection.execute(
+        """
+        SELECT COUNT(*)
+        FROM user_item_progress AS p
+        JOIN catalog_items AS c ON c.id = p.item_id
+        WHERE c.is_mastery_counted = 1 AND c.credit_gate = ?
+          AND p.highest_credited_rank > 0
+        """,
+        (CreditGate.GILDED.value,),
+    ).fetchone()[0]
+
+
+def unresolved_progress_count(connection: sqlite3.Connection) -> int:
+    """Stored ranks and levels that no catalog record can give points to."""
+    return connection.execute(
+        """
+        SELECT (
+            SELECT COUNT(*) FROM user_item_progress AS p
+            WHERE p.highest_credited_rank > 0
+              AND NOT EXISTS (
+                  SELECT 1 FROM catalog_items AS c WHERE c.id = p.item_id
+              )
+        ) + (
+            SELECT COUNT(*) FROM user_source_progress AS p
+            WHERE p.level > 0
+              AND NOT EXISTS (
+                  SELECT 1 FROM mastery_sources AS s WHERE s.id = p.source_id
+              )
+        )
+        """
+    ).fetchone()[0]
 
 
 # --- Non-item sources of Mastery and the last profile import ----------------
@@ -981,6 +1038,70 @@ class SourceOverviewRow:
     level: int
     steel_path: bool
 
+    @property
+    def earned_mastery(self) -> int:
+        """Credited Mastery, with the Steel Path."""
+        return source_earned(
+            self.kind,
+            self.max_level,
+            self.points_per_level,
+            self.level,
+            self.steel_path,
+        )
+
+    @property
+    def steel_path_mastery(self) -> int:
+        """The part of earned_mastery that comes from the Steel Path."""
+        return self.earned_mastery - source_earned(
+            self.kind, self.max_level, self.points_per_level, self.level, False
+        )
+
+    @property
+    def maximum_mastery(self) -> int:
+        return source_maximum(self.kind, self.max_level, self.points_per_level)
+
+    @property
+    def remaining_mastery(self) -> int:
+        """Mastery still to earn; none from a source the catalog dropped."""
+        if not self.is_active:
+            return 0
+        return self.maximum_mastery - self.earned_mastery
+
+
+_SOURCE_COLUMNS = """
+    s.id, s.kind, s.name, s.group_name, s.max_level, s.points_per_level,
+    s.is_active, p.level, p.steel_path
+"""
+
+
+def _source_from_row(row: sqlite3.Row) -> SourceOverviewRow:
+    return SourceOverviewRow(
+        source_id=row["id"],
+        kind=MasterySourceKind(row["kind"]),
+        name=row["name"],
+        group=row["group_name"],
+        max_level=row["max_level"],
+        points_per_level=row["points_per_level"],
+        is_active=bool(row["is_active"]),
+        level=row["level"] or 0,
+        steel_path=bool(row["steel_path"]),
+    )
+
+
+def source_overview(connection: sqlite3.Connection) -> list[SourceOverviewRow]:
+    """Every catalog source with its progress, inactive ones included."""
+    return [
+        _source_from_row(row)
+        for row in connection.execute(
+            f"""
+            SELECT {_SOURCE_COLUMNS}
+            FROM mastery_sources AS s
+            LEFT JOIN user_source_progress AS p ON p.source_id = s.id
+            ORDER BY s.id
+            """
+        )
+    ]
+
 
 def sources_by_external_id(
     connection: sqlite3.Connection, source: str
@@ -990,9 +1111,8 @@ def sources_by_external_id(
     Aliases make several identifiers point to the same row.
     """
     rows = connection.execute(
-        """
-        SELECT e.external_id, s.id, s.kind, s.name, s.group_name, s.max_level,
-               s.points_per_level, s.is_active, p.level, p.steel_path
+        f"""
+        SELECT e.external_id, {_SOURCE_COLUMNS}
         FROM mastery_source_external_ids AS e
         JOIN mastery_sources AS s ON s.id = e.source_id
         LEFT JOIN user_source_progress AS p ON p.source_id = s.id
@@ -1000,20 +1120,7 @@ def sources_by_external_id(
         """,
         (source,),
     )
-    return {
-        row["external_id"]: SourceOverviewRow(
-            source_id=row["id"],
-            kind=MasterySourceKind(row["kind"]),
-            name=row["name"],
-            group=row["group_name"],
-            max_level=row["max_level"],
-            points_per_level=row["points_per_level"],
-            is_active=bool(row["is_active"]),
-            level=row["level"] or 0,
-            steel_path=bool(row["steel_path"]),
-        )
-        for row in rows
-    }
+    return {row["external_id"]: _source_from_row(row) for row in rows}
 
 
 def has_mastery_sources(connection: sqlite3.Connection) -> bool:
@@ -1026,23 +1133,7 @@ def has_mastery_sources(connection: sqlite3.Connection) -> bool:
 
 def credited_source_mastery(connection: sqlite3.Connection) -> int:
     """Mastery from stored progress on catalog sources, inactive ones included."""
-    return sum(
-        source_earned(
-            MasterySourceKind(row["kind"]),
-            row["max_level"],
-            row["points_per_level"],
-            row["level"],
-            bool(row["steel_path"]),
-        )
-        for row in connection.execute(
-            """
-            SELECT s.kind, s.max_level, s.points_per_level,
-                   p.level, p.steel_path
-            FROM user_source_progress AS p
-            JOIN mastery_sources AS s ON s.id = p.source_id
-            """
-        )
-    )
+    return sum(row.earned_mastery for row in source_overview(connection))
 
 
 def raise_source_progress(

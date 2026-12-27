@@ -1,8 +1,8 @@
 """Dashboard page: overall progress, progress per group, and what is close.
 
-The total is deliberately labeled "Tracked equipment Mastery"; the page
-never claims to know account Mastery or a distance to the next Mastery
-Rank.
+Account Mastery and the distance to the next Mastery Rank appear only once
+a profile import has filled in the non-item sources. Until then the page
+knows "Tracked equipment Mastery" alone and says that it is not more.
 """
 
 from PySide6.QtCore import Qt, Signal
@@ -10,6 +10,7 @@ from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
+    QLabel,
     QPushButton,
     QScrollArea,
     QVBoxLayout,
@@ -17,6 +18,7 @@ from PySide6.QtWidgets import (
 )
 
 from tenno_ledger import db as database
+from tenno_ledger.account import AccountMastery, account_mastery
 from tenno_ledger.groups import closest_to_mastered, group_progress
 from tenno_ledger.ui import theme
 from tenno_ledger.ui.images import ItemImages
@@ -50,6 +52,8 @@ class DashboardPage(QWidget):
         layout.setContentsMargins(28, 24, 28, 20)
         layout.setSpacing(16)
         layout.addWidget(self._welcome)
+        self._account_card = self._build_account()
+        layout.addWidget(self._account_card)
         layout.addWidget(self._build_total())
         layout.addLayout(lists)
         layout.addWidget(self._note)
@@ -88,6 +92,106 @@ class DashboardPage(QWidget):
         layout.addWidget(button)
         return card
 
+    def _build_account(self) -> QWidget:
+        # Every text is set by _show_account(): without an import not even a
+        # hidden label may name an account total.
+        self._account_title = text_label(muted=True)
+        self._account_total = text_label(delta=26, weight=_HEADING)
+        self._account_rank = text_label(delta=9, weight=_HEADING)
+        self._account_rank_label = text_label(muted=True)
+        self._account_meter = Meter(12)
+        self._account_next = text_label(muted=True)
+        self._account_date = text_label(muted=True)
+        self._part_labels: list[tuple[QLabel, QLabel, QLabel]] = []
+
+        left = QVBoxLayout()
+        left.setSpacing(0)
+        left.addWidget(self._account_title)
+        left.addWidget(self._account_total)
+        right = QVBoxLayout()
+        right.setSpacing(0)
+        right.addStretch(1)
+        right.addWidget(self._account_rank)
+        right.addWidget(self._account_rank_label)
+        right.addSpacing(8)
+        top = QHBoxLayout()
+        top.addLayout(left, 1)
+        top.addLayout(right)
+        below = QHBoxLayout()
+        below.addWidget(self._account_date)
+        below.addStretch(1)
+        below.addWidget(self._account_next)
+        self._parts_layout = QHBoxLayout()
+        self._parts_layout.setSpacing(20)
+
+        card = Card()
+        layout = QVBoxLayout(card)
+        layout.setContentsMargins(24, 18, 24, 18)
+        layout.setSpacing(10)
+        layout.addLayout(top)
+        layout.addWidget(self._account_meter)
+        layout.addLayout(below)
+        layout.addSpacing(6)
+        layout.addLayout(self._parts_layout)
+        return card
+
+    def _show_account(self, account: AccountMastery | None) -> None:
+        self._account_card.setVisible(account is not None)
+        # One headline number: equipment steps back once the total is known.
+        self._earned.setFont(
+            theme.scaled_font(26 if account is None else 12, _HEADING)
+        )
+        self._maximum.setContentsMargins(0, 0, 0, 9 if account is None else 3)
+        if account is None:
+            for label in (
+                self._account_title,
+                self._account_total,
+                self._account_rank,
+                self._account_rank_label,
+                self._account_next,
+                self._account_date,
+            ):
+                label.clear()
+            self._account_meter.setAccessibleName("")
+            return
+        partial = account.uncounted > 0
+        at_least = "At least " if partial else ""
+        self._account_title.setText("Account Mastery")
+        self._account_total.setText(f"{at_least}{account.total:,}")
+        self._account_rank.setText(f"{at_least}{account.rank}")
+        self._account_rank_label.setText("Mastery Rank reached by points")
+        self._account_meter.setAccessibleName(
+            f"Progress to Mastery Rank {account.rank + 1}"
+        )
+        self._account_meter.set_progress(account.rank_fraction)
+        self._account_next.setText(
+            f"{'At most ' if partial else ''}{account.to_next_rank:,} to Mastery "
+            f"Rank {account.rank + 1}"
+        )
+        # The date part of a timestamp that was checked when it was stored.
+        self._account_date.setText(f"Profile imported on {account.imported_at[:10]}")
+        while len(self._part_labels) < len(account.parts):
+            labels = (
+                text_label(muted=True),
+                text_label(delta=4, weight=_HEADING),
+                text_label(muted=True),
+            )
+            column = QVBoxLayout()
+            column.setSpacing(0)
+            for label in labels:
+                column.addWidget(label)
+            self._parts_layout.addLayout(column, 1)
+            self._part_labels.append(labels)
+        for index, labels in enumerate(self._part_labels):
+            shown = index < len(account.parts)
+            for label in labels:
+                label.setVisible(shown)
+            if shown:
+                part = account.parts[index]
+                labels[0].setText(part.label)
+                labels[1].setText(f"{part.earned:,}")
+                labels[2].setText(f"of {part.maximum:,}")
+
     def _build_total(self) -> QWidget:
         self._earned = text_label(delta=26, weight=_HEADING)
         self._maximum = text_label(delta=4, muted=True)
@@ -104,7 +208,6 @@ class DashboardPage(QWidget):
         number.setSpacing(12)
         number.addWidget(self._earned)
         number.addWidget(self._maximum, 0, Qt.AlignmentFlag.AlignBottom)
-        self._maximum.setContentsMargins(0, 0, 0, 9)
         number.addStretch(1)
         left = QVBoxLayout()
         left.setSpacing(0)
@@ -177,10 +280,12 @@ class DashboardPage(QWidget):
 
     def refresh(self) -> None:
         totals = database.mastery_totals(self._connection)
+        account = account_mastery(self._connection)
         rows = database.catalog_overview(self._connection)
         groups = group_progress(rows)
 
         self._welcome.setVisible(not any(row.has_progress for row in rows))
+        self._show_account(account)
         self._earned.setText(f"{totals.earned_mastery:,}")
         self._maximum.setText(f"of {totals.tracked_mastery:,}")
         self._remaining.setText(
@@ -218,25 +323,57 @@ class DashboardPage(QWidget):
         for index, button in enumerate(self._closest_rows):
             button.setVisible(index < len(closest))
         self._closest_empty.setVisible(not closest)
-        self._note.setText(_note_text(totals))
+        self._note.setText(
+            _note_text(
+                totals, account, database.has_mastery_sources(self._connection)
+            )
+        )
 
 
-def _note_text(totals) -> str:
+def _note_text(
+    totals, account: AccountMastery | None, has_sources: bool
+) -> str:
     """Transparency note describing what the displayed totals cover."""
-    lines = [
-        "Covers Mastery-counted equipment in the installed catalog. This is "
-        "not account Mastery and not a distance to the next Mastery Rank."
-    ]
+    if account is None:
+        lines = [
+            "Covers Mastery-counted equipment in the installed catalog. This is "
+            "not account Mastery and not a distance to the next Mastery Rank.",
+            "Import your profile to see them."
+            if has_sources
+            else "To see them, build the catalog again with the setup tools, as "
+            "the README explains, and then import your profile.",
+        ]
+    else:
+        lines = [
+            "Account Mastery follows your last import and the ranks you edit "
+            "here. The game raises your rank only after its test."
+        ]
+        if account.uncounted > 0:
+            lines.append(
+                f"{account.uncounted:,} imported or restored entries could not "
+                f"be counted, so the real total may be higher."
+            )
+        if account.gilded_items > 0:
+            lines.append(
+                f"It assumes that {account.gilded_items:,} item(s) that need "
+                f"gilding are gilded; if one is not, correct its rank in the "
+                f"catalog."
+            )
+        if account.inactive_mastery > 0:
+            lines.append(
+                f"It includes {account.inactive_mastery:,} Mastery from missions "
+                f"or Intrinsics no longer in the catalog."
+            )
     if totals.earned_inactive_mastery > 0:
         lines.append(
-            f"The total includes {totals.earned_inactive_mastery:,} Mastery from "
-            f"{totals.inactive_tracked_items:,} item(s) no longer in the "
+            f"Tracked equipment Mastery includes {totals.earned_inactive_mastery:,} "
+            f"Mastery from {totals.inactive_tracked_items:,} item(s) no longer in the "
             f"active catalog; the bar covers active items only."
         )
     if totals.ignored_items > 0:
         lines.append(
             f"{totals.ignored_items:,} ignored item(s) are excluded from "
-            f"these totals."
+            f"Tracked equipment Mastery."
         )
     if totals.unresolved_items > 0:
         lines.append(

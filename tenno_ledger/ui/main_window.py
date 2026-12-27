@@ -32,6 +32,7 @@ from tenno_ledger.ui.editing import ProgressEditor
 from tenno_ledger.ui.images import ItemImages
 from tenno_ledger.ui.profile_import import import_warframe_profile
 from tenno_ledger.ui.settings import SettingsPage
+from tenno_ledger.ui.star_chart import StarChartPage
 from tenno_ledger.ui.widgets import UndoBar, literal, text_label
 
 GEOMETRY_KEY = "main_window/geometry"
@@ -39,6 +40,7 @@ SIDEBAR_WIDTH = 226
 
 DASHBOARD = "Dashboard"
 CATALOG = "Catalog"
+STAR_CHART = "Star Chart"
 SETTINGS = "Settings"
 
 # Navigation item data: which page to show, the catalog group if any, and
@@ -119,11 +121,13 @@ class MainWindow(QMainWindow):
 
         self._dashboard = DashboardPage(connection, images)
         self._catalog = CatalogPage(connection, self._editor, images)
+        self._star_chart = StarChartPage(connection)
         self._settings = SettingsPage(connection, self._data_dir, self._backups_dir)
         self._stack = QStackedWidget()
         self._pages: dict[str, QWidget] = {
             DASHBOARD: self._dashboard,
             CATALOG: self._catalog,
+            STAR_CHART: self._star_chart,
             SETTINGS: self._settings,
         }
         for page in self._pages.values():
@@ -132,6 +136,7 @@ class MainWindow(QMainWindow):
         self._dashboard.group_activated.connect(self.open_group)
         self._dashboard.item_activated.connect(self.open_item)
         self._dashboard.import_requested.connect(self._import_profile)
+        self._star_chart.import_requested.connect(self._import_profile)
         self._settings.progress_changed.connect(self._progress_replaced)
 
         central = QWidget()
@@ -206,6 +211,8 @@ class MainWindow(QMainWindow):
             self._catalog.set_group(item.data(GROUP_ROLE), item.text())
         elif page == DASHBOARD:
             self._dashboard.refresh()
+        elif page == STAR_CHART:
+            self._star_chart.refresh()
         elif page == SETTINGS:
             self._settings.refresh()
         self._stack.setCurrentWidget(self._pages[page])
@@ -249,6 +256,7 @@ class MainWindow(QMainWindow):
             (p.group.label, CATALOG, p.group.key, f"{p.mastered} / {p.total}")
             for p in groups
         ]
+        entries.append((STAR_CHART, STAR_CHART, None, ""))
         entries.append((SETTINGS, SETTINGS, None, ""))
 
         shown = [
@@ -361,6 +369,7 @@ class MainWindow(QMainWindow):
         for text, page, shortcut in (
             ("&Dashboard", DASHBOARD, "Ctrl+1"),
             ("&Catalog", CATALOG, "Ctrl+2"),
+            ("S&tar Chart", STAR_CHART, "Ctrl+3"),
             ("&Settings", SETTINGS, "Ctrl+,"),
         ):
             action = QAction(text, self)

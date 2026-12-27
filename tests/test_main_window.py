@@ -9,6 +9,7 @@ from tenno_ledger.ui.catalog import CatalogPage
 from tenno_ledger.ui.dashboard import DashboardPage
 from tenno_ledger.ui.main_window import COUNT_ROLE, MainWindow
 from tenno_ledger.ui.settings import SettingsPage
+from tenno_ledger.ui.star_chart import StarChartPage
 
 from ui_helpers import (
     ITEM_BRAVO,
@@ -42,6 +43,7 @@ def test_sidebar_navigation_switches_pages(qtbot, conn, tmp_path, qt_config_env)
         "Warframes",
         "Modular",
         "Other",
+        "Star Chart",
         "Settings",
     ]
     assert isinstance(window._stack.currentWidget(), DashboardPage)
@@ -52,6 +54,8 @@ def test_sidebar_navigation_switches_pages(qtbot, conn, tmp_path, qt_config_env)
     assert isinstance(window._stack.currentWidget(), CatalogPage)
     assert window._catalog.visible_item_ids() == [ITEM_BRAVO]
     window._navigation.setCurrentRow(5)
+    assert isinstance(window._stack.currentWidget(), StarChartPage)
+    window._navigation.setCurrentRow(6)
     assert isinstance(window._stack.currentWidget(), SettingsPage)
 
 

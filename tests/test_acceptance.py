@@ -34,12 +34,23 @@ from tenno_ledger.db import (
 )
 from tenno_ledger.models import UserItemProgress
 from tenno_ledger.services.catalog import install_bundled_catalog
+from tenno_ledger.services.profile_import import (
+    apply_import,
+    parse_profile,
+    plan_import,
+)
 from tenno_ledger.snapshot import SourceMetadata, build_snapshot, serialize
 from tenno_ledger.ui.main_window import MainWindow
 
+from source_helpers import (
+    full_profile,
+    install_source_catalog,
+    seed_source_progress,
+)
 from ui_helpers import (
     GHOST,
     ITEM_ALPHA,
+    ITEM_BRAVO,
     ITEM_EPSILON,
     POLICY_WEAPON,
     add_unresolved,
@@ -264,6 +275,28 @@ def test_no_ui_surface_claims_account_mastery(
     texts = _iter_ui_texts(window)
     assert "Mark as mastered" in texts or "Mastered" in texts
     _assert_no_mastery_claims(texts)
+
+
+def test_no_ui_surface_claims_account_mastery_after_an_equipment_import(
+    qtbot, conn, tmp_path, qt_config_env
+) -> None:
+    """The sources in the catalog are no reason to show an account total.
+
+    Neither is stored progress on them: only a complete import is.
+    """
+    install_source_catalog(conn)
+    seed_progress(conn)
+    profile = parse_profile(
+        full_profile((ITEM_BRAVO, 900_000), drop=("Missions",))
+    )
+    apply_import(conn, plan_import(conn, profile), tmp_path / "backups")
+    seed_source_progress(conn)
+    conn.execute("DELETE FROM profile_import_state")
+    window = MainWindow(conn, tmp_path / "data", tmp_path / "backups")
+    qtbot.addWidget(window)
+    for row in range(window._navigation.count()):
+        window._navigation.setCurrentRow(row)
+    _assert_no_mastery_claims(_iter_ui_texts(window))
 
 
 def test_log_text_never_claims_account_mastery(
