@@ -180,15 +180,7 @@
       "evidence": "https://wiki.warframe.com/w/Mastery_Rank"
     }
   ],
-  "unlinked_de_records": [
-    {
-      "de_external_id": "/Lotus/Weapons/Tenno/Archwing/Primary/TnConcreteArchgun/TnConcreteArchgunWeapon",
-      "max_rank": 30,
-      "wiki_page": "https://wiki.warframe.com/w/Mandonel",
-      "reason": "The Mandonel is an Archgun like any other, but its Wiki entries have no InternalName, so they cannot be matched to this record. The Wiki gives its maximum rank as 30 and counts it once for Mastery: only the Atmosphere entry carries _IgnoreInMasteryCount.",
-      "evidence": "https://wiki.warframe.com/w/Mandonel ; https://wiki.warframe.com/w/Module:Weapons/data/archwing"
-    }
-  ],
+  "unlinked_de_records": [],
   "excluded_de_records": [
     {
       "de_external_id": "/Lotus/Powersuits/SiriusOrion/OrionSuit",

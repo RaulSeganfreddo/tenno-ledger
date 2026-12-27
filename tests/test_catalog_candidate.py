@@ -14,7 +14,7 @@ from tenno_ledger.data.normalize import (
     UnclassifiedRecordsError,
     build_catalog_candidate,
 )
-from tenno_ledger.data.overrides import load_overrides
+from tenno_ledger.data.overrides import UnlinkedRecord, load_overrides
 from tenno_ledger.data.public_export import DeRecord, parse_record
 from tenno_ledger.data.source_cache import load_records as load_cached_records
 from tenno_ledger.data.wiki import WikiRecord
@@ -144,12 +144,26 @@ MANDONEL = parse_record(
 )
 
 
+# The Wiki identifies the Mandonel since 2026-12-27, so the shipped file has
+# no such entry; the rule itself stays covered here.
+MANDONEL_RANK = UnlinkedRecord(
+    de_external_id=MANDONEL.unique_name,
+    max_rank=30,
+    reason="The Wiki entry has no InternalName.",
+    evidence="https://wiki.warframe.com/w/Mandonel",
+    wiki_page="https://wiki.warframe.com/w/Mandonel",
+)
+
+
 def candidate_with(de: DeRecord, *wiki: WikiRecord):
     de_records, wiki_records = load_records(FIXTURES)
+    overrides = dataclasses.replace(
+        load_overrides(OVERRIDES_PATH), unlinked_de_records=(MANDONEL_RANK,)
+    )
     return build_catalog_candidate(
         [*de_records, de],
         [*wiki_records, *wiki],
-        load_overrides(OVERRIDES_PATH),
+        overrides,
         load_source_metadata(FIXTURES),
         generated_at=GENERATED_AT,
     )

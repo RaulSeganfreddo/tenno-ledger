@@ -184,8 +184,9 @@ modules were retrieved through `tools/fetch_sources.py` and reviewed with
 - MR requirements for Warframes, Archwings, Necramechs, and Companions still
   have no structured source; they are reported as unknown rather than guessed.
 - The Plexus is absent from both sources and is supplied by a reviewed override
-  (`reviewed_items`). The Mandonel's Wiki entry has no `InternalName`, so its
-  maximum rank is a reviewed override (`unlinked_de_records`).
+  (`reviewed_items`). The Mandonel's Wiki entry had no `InternalName` until
+  2026-12-27, so its maximum rank was a reviewed override until then
+  (`unlinked_de_records`).
 
 The earlier open questions are kept below as a record of the first research.
 

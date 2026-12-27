@@ -132,7 +132,7 @@ def build_report(cache_dir: Path) -> dict:
             seen_unmatched.add(de.unique_name)
             continue
         # A reviewed rule can carry an item with no matching wiki entry
-        # (the K-Drive boards, the Mandonel), so try to build it.
+        # (the K-Drive boards), so try to build it.
         if not can_build_without_wiki(de, overrides):
             continue
         try:
