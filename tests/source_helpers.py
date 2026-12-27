@@ -194,3 +194,33 @@ def seed_source_progress(conn) -> None:
         "INSERT INTO profile_import_state VALUES "
         "(1, '2026-08-26T00:00:00Z', 2, 3, 4)"
     )
+
+
+def record_import(conn) -> None:
+    """The stored import state that marks by hand require."""
+    conn.execute(
+        "INSERT OR REPLACE INTO profile_import_state VALUES "
+        "(1, '2026-08-26T00:00:00Z', 0, 0, 0)"
+    )
+
+
+def set_stored(conn, source_id: str, *values: int) -> None:
+    """level, steel_path, marked_level, marked_steel_path as they are stored."""
+    conn.execute(
+        "INSERT OR REPLACE INTO user_source_progress (source_id, level, "
+        "steel_path, marked_level, marked_steel_path, updated_at) "
+        "VALUES (?, ?, ?, ?, ?, '2026-08-26T00:00:00Z')",
+        (source_id, *values),
+    )
+
+
+def stored_values(conn) -> dict[str, tuple[int, int, int, int]]:
+    return {
+        row["source_id"]: (
+            row["level"],
+            row["steel_path"],
+            row["marked_level"],
+            row["marked_steel_path"],
+        )
+        for row in conn.execute("SELECT * FROM user_source_progress")
+    }

@@ -26,13 +26,15 @@ class MasteryPart:
 
 @dataclass(frozen=True)
 class AccountMastery:
-    """Everything the game credited, as far as the last import tells."""
+    """What the game credited as of the last import, plus the player's marks."""
 
     parts: tuple[MasteryPart, ...]
     imported_at: str
     uncounted: int  # entries that may hold Mastery the total lacks
     inactive_mastery: int  # from sources no longer in the catalog
     gilded_items: int  # counted on the assumption that they are gilded
+    marked_mastery: int  # included in the total, resting on marks alone
+    marked_sources: int  # the sources that Mastery comes from
 
     @property
     def total(self) -> int:
@@ -89,6 +91,7 @@ def account_mastery(connection) -> AccountMastery | None:
         for group in source_groups(sources)
         if group.is_intrinsic
     ]
+    marked = [row.marked_mastery for row in sources if row.marked_mastery]
     return AccountMastery(
         parts=tuple(parts),
         imported_at=state.imported_at,
@@ -102,6 +105,8 @@ def account_mastery(connection) -> AccountMastery | None:
             row.earned_mastery for row in sources if not row.is_active
         ),
         gilded_items=db.gilded_item_count(connection),
+        marked_mastery=sum(marked),
+        marked_sources=len(marked),
     )
 
 

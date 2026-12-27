@@ -121,6 +121,8 @@ def export_progress(connection) -> str:
                 "source_id": row.source_id,
                 "level": row.level,
                 "steel_path": row.steel_path,
+                "marked_level": row.marked_level,
+                "marked_steel_path": row.marked_steel_path,
                 "updated_at": row.updated_at,
                 "identity_hint": {"name": row.name, "kind": row.kind},
             }
@@ -217,6 +219,13 @@ def _parse_source(raw: dict, ctx: str, seen: set[str]) -> SourceProgress:
         seen.add(source_id)
         level = require_int(raw, "level", ctx, minimum=0)
         steel_path = require_bool(raw, "steel_path", ctx)
+        # Optional: exports of unreleased builds have no marks.
+        marked_level = 0
+        if "marked_level" in raw:
+            marked_level = require_int(raw, "marked_level", ctx, minimum=0)
+        marked_steel_path = False
+        if "marked_steel_path" in raw:
+            marked_steel_path = require_bool(raw, "marked_steel_path", ctx)
         updated_at = require_str(raw, "updated_at", ctx)
         name = None
         kind = None
@@ -226,10 +235,15 @@ def _parse_source(raw: dict, ctx: str, seen: set[str]) -> SourceProgress:
             kind = optional_str(hint, "kind", f"{ctx}.identity_hint")
     except JsonShapeError as exc:
         raise ExportParseError(str(exc)) from exc
-    if level > MAX_NUMBER:
-        raise ExportParseError(f"{ctx}.level is out of range")
+    for field, number in (("level", level), ("marked_level", marked_level)):
+        if number > MAX_NUMBER:
+            raise ExportParseError(f"{ctx}.{field} is out of range")
     if steel_path and level == 0:
         raise ExportParseError(f"{ctx}.steel_path needs a completed level")
+    if marked_steel_path and level == 0 and marked_level == 0:
+        raise ExportParseError(
+            f"{ctx}.marked_steel_path needs a completed or marked level"
+        )
     if not is_utc_timestamp(updated_at):
         raise ExportParseError(
             f"{ctx}.updated_at {updated_at!r} is not a UTC timestamp"
@@ -244,6 +258,9 @@ def _parse_source(raw: dict, ctx: str, seen: set[str]) -> SourceProgress:
         updated_at=updated_at,
         name=name,
         kind=kind,
+        # A mark that repeats confirmed progress is dropped.
+        marked_level=marked_level if marked_level > level else 0,
+        marked_steel_path=marked_steel_path and not steel_path,
     )
 
 
@@ -396,9 +413,8 @@ def _preview(connection, parsed: ParsedExport) -> RestorePreview:
     }
     for source in parsed.sources:
         if (
-            source.steel_path
-            and kinds.get(source.source_id) == MasterySourceKind.INTRINSIC
-        ):
+            source.steel_path or source.marked_steel_path
+        ) and kinds.get(source.source_id) == MasterySourceKind.INTRINSIC:
             raise ExportParseError(
                 f"source {source.source_id!r}: an Intrinsic has no Steel Path"
             )

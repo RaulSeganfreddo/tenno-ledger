@@ -8,7 +8,9 @@ names, account identifiers, and every other profile field are neither kept
 nor logged.
 
 An import only raises ranks and levels. It never replaces personal state,
-so it is a separate operation from the personal-state restore.
+so it is a separate operation from the personal-state restore. Marks the
+player made by hand become confirmed when the profile reports them; the ones
+it does not report are removed only when the player asks for it.
 """
 
 import html
@@ -31,7 +33,9 @@ from tenno_ledger.db import (
     overview_policy,
     raise_credited_rank,
     raise_source_progress,
+    remove_source_marks,
     replace_profile_import_state,
+    source_marks,
     sources_by_external_id,
     transaction,
 )
@@ -127,11 +131,25 @@ class SourceChange:
 
     @property
     def new_level(self) -> int:
-        return max(self.level, self.row.level)
+        """The level confirmed after the import; marks are not part of it."""
+        return max(self.level, self.row.confirmed_level)
 
     @property
     def new_steel_path(self) -> bool:
-        return self.steel_path or self.row.steel_path
+        return self.steel_path or self.row.confirmed_steel_path
+
+
+@dataclass(frozen=True)
+class UnconfirmedMark:
+    """What stays only marked on one source once the import is applied."""
+
+    source_id: str
+    name: str | None
+    kind: str | None  # a hint from a backup when the catalog lacks the source
+    group: str | None
+    max_level: int | None
+    level: int  # 0 when there is no level mark left
+    steel_path: bool
 
 
 @dataclass(frozen=True)
@@ -151,10 +169,16 @@ class ImportPlan:
     changes_state: bool = False  # no import state yet, or other counts
     player_level: int | None = None
     reached_rank: int | None = None  # by the points after this import
+    unconfirmed: tuple[UnconfirmedMark, ...] = ()
 
     @property
     def offers_import(self) -> bool:
+        """Whether importing changes anything while the marks are kept."""
         return bool(self.changes or self.source_changes or self.changes_state)
+
+    def offers(self, remove_unconfirmed: bool) -> bool:
+        """Whether importing changes anything, given what happens to marks."""
+        return self.offers_import or (remove_unconfirmed and bool(self.unconfirmed))
 
     @property
     def missing_mastery(self) -> bool:
@@ -180,6 +204,7 @@ class ImportResult:
     raised: int
     backup_path: Path
     sources_raised: int = 0
+    marks_removed: int = 0  # sources that lost an unconfirmed mark
 
 
 def read_profile_file(path: Path) -> str:
@@ -427,7 +452,8 @@ def _plan_sources(
     source_changes = [
         SourceChange(row=row, level=level, steel_path=steel_path)
         for row, level, steel_path in wanted.values()
-        if level > row.level or (steel_path and not row.steel_path)
+        if level > row.confirmed_level
+        or (steel_path and not row.confirmed_steel_path)
     ]
     kind_order = list(MasterySourceKind)
     source_changes.sort(
@@ -444,6 +470,7 @@ def _plan_sources(
         unknown_sources=tuple(sorted(unknown)),
         unreadable=plan.unreadable + sources.unreadable + too_high,
         player_level=player_level,
+        unconfirmed=_unconfirmed_marks(connection, wanted),
     )
     stored = get_profile_import_state(connection)
     return replace(
@@ -453,12 +480,47 @@ def _plan_sources(
     )
 
 
+def _unconfirmed_marks(
+    connection, wanted: Mapping[str, tuple[SourceOverviewRow, int, bool]]
+) -> tuple[UnconfirmedMark, ...]:
+    """The marks that go beyond what is confirmed after this import."""
+    unconfirmed: list[UnconfirmedMark] = []
+    for mark in source_marks(connection):
+        _, level, steel_path = wanted.get(mark.source_id, (None, 0, False))
+        level_mark = mark.marked_level
+        if level_mark <= max(level, mark.confirmed_level):
+            level_mark = 0
+        steel_path_mark = mark.marked_steel_path and not (
+            steel_path or mark.confirmed_steel_path
+        )
+        if level_mark or steel_path_mark:
+            unconfirmed.append(
+                UnconfirmedMark(
+                    source_id=mark.source_id,
+                    name=mark.name,
+                    kind=mark.kind,
+                    group=mark.group,
+                    max_level=mark.max_level,
+                    level=level_mark,
+                    steel_path=steel_path_mark,
+                )
+            )
+    unconfirmed.sort(
+        key=lambda mark: (
+            (mark.group or "").casefold(),
+            (mark.name or "").casefold(),
+            mark.source_id,
+        )
+    )
+    return tuple(unconfirmed)
+
+
 def _counts(state: ProfileImportState) -> tuple[int, int, int]:
     return (state.unmatched_items, state.unmatched_sources, state.unreadable)
 
 
 def _points_after(connection, plan: ImportPlan) -> int:
-    """All credited points once the plan is applied."""
+    """All credited points once the plan is applied, without any mark."""
     points = credited_equipment_mastery(connection)
     points += credited_source_mastery(connection)
     # An item listed under two identifiers is only raised once.
@@ -476,21 +538,29 @@ def _points_after(connection, plan: ImportPlan) -> int:
     for change in plan.source_changes:
         row = change.row
         rule = (row.kind, row.max_level, row.points_per_level)
-        points += source_earned(
-            *rule, change.new_level, change.new_steel_path
-        ) - source_earned(*rule, row.level, row.steel_path)
+        points += (
+            source_earned(*rule, change.new_level, change.new_steel_path)
+            - row.confirmed_mastery
+        )
     return points
 
 
-def apply_import(connection, plan: ImportPlan, backups_dir: Path) -> ImportResult:
+def apply_import(
+    connection,
+    plan: ImportPlan,
+    backups_dir: Path,
+    *,
+    remove_unconfirmed: bool = False,
+) -> ImportResult:
     """Back up the database, then write every planned change atomically.
 
     Stored values are read again inside the transaction, so a plan that
-    went stale can never lower a rank or a level. The import state is only
-    written when something or a count actually changes. Any failure rolls
-    everything back.
+    went stale can never lower a rank or a level. remove_unconfirmed also
+    drops the marks the plan lists as unconfirmed, never confirmed progress.
+    The import state is only written when something or a count actually
+    changes. Any failure rolls everything back.
     """
-    if not plan.offers_import:
+    if not plan.offers(remove_unconfirmed):
         raise ProfileImportError("There is nothing to import.")
     backup_path = create_backup(connection, backups_dir)
     with transaction(connection):
@@ -513,11 +583,23 @@ def apply_import(connection, plan: ImportPlan, backups_dir: Path) -> ImportResul
             )
             for change in plan.source_changes
         )
+        marks_removed = 0
+        if remove_unconfirmed:
+            marks_removed = sum(
+                remove_source_marks(
+                    connection,
+                    mark.source_id,
+                    marked_level=mark.level,
+                    marked_steel_path=mark.steel_path,
+                )
+                for mark in plan.unconfirmed
+            )
         if plan.sources_skipped is None:
             stored = get_profile_import_state(connection)
             if (
                 raised
                 or sources_raised
+                or marks_removed
                 or stored is None
                 or _counts(stored) != plan.state_counts
             ):
@@ -526,5 +608,8 @@ def apply_import(connection, plan: ImportPlan, backups_dir: Path) -> ImportResul
                     ProfileImportState(utc_now(), *plan.state_counts),
                 )
     return ImportResult(
-        raised=raised, backup_path=backup_path, sources_raised=sources_raised
+        raised=raised,
+        backup_path=backup_path,
+        sources_raised=sources_raised,
+        marks_removed=marks_removed,
     )

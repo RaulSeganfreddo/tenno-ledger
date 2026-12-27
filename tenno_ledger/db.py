@@ -59,15 +59,18 @@ def connect(path: Path) -> sqlite3.Connection:
 
 @contextmanager
 def transaction(connection: sqlite3.Connection):
-    """Run a block in one explicit IMMEDIATE transaction."""
+    """Run a block in one explicit IMMEDIATE transaction.
+
+    A failed commit is rolled back too: SQLite would keep the transaction
+    open, and the connection would go on showing what was never saved.
+    """
     connection.execute("BEGIN IMMEDIATE")
     try:
         yield
+        connection.commit()
     except BaseException:
         connection.rollback()
         raise
-    else:
-        connection.commit()
 
 
 def create_backup(connection: sqlite3.Connection, backups_dir: Path) -> Path:
@@ -837,36 +840,62 @@ def mark_items_mastered(
     return changed
 
 
-_PROGRESS_COLUMNS = (
-    "item_id",
-    "highest_credited_rank",
-    "owned",
-    "crafted",
-    "gilded",
-    "forma_count",
-    "priority",
-    "ignored",
-    "notes",
-    "last_known_name",
-    "last_known_category",
-    "updated_at",
+@dataclass(frozen=True)
+class ProgressTable:
+    """A table of personal progress, as the undo history reads it."""
+
+    name: str
+    columns: tuple[str, ...]  # the key first, updated_at last
+
+
+ITEM_PROGRESS = ProgressTable(
+    "user_item_progress",
+    (
+        "item_id",
+        "highest_credited_rank",
+        "owned",
+        "crafted",
+        "gilded",
+        "forma_count",
+        "priority",
+        "ignored",
+        "notes",
+        "last_known_name",
+        "last_known_category",
+        "updated_at",
+    ),
+)
+SOURCE_PROGRESS = ProgressTable(
+    "user_source_progress",
+    (
+        "source_id",
+        "level",
+        "steel_path",
+        "marked_level",
+        "marked_steel_path",
+        "last_known_name",
+        "last_known_kind",
+        "updated_at",
+    ),
 )
 
 StoredProgress = dict[str, tuple | None]
 
 
 def read_stored_progress(
-    connection: sqlite3.Connection, item_ids: Iterable[str]
+    connection: sqlite3.Connection,
+    ids: Iterable[str],
+    table: ProgressTable = ITEM_PROGRESS,
 ) -> StoredProgress:
-    """The exact stored progress rows, or None for items without one."""
+    """The exact stored progress rows, or None for records without one."""
     query = (
-        f"SELECT {', '.join(_PROGRESS_COLUMNS)} FROM user_item_progress "
-        "WHERE item_id = ?"
+        f"SELECT {', '.join(table.columns)} FROM {table.name} "
+        f"WHERE {table.columns[0]} = ?"
     )
     stored: StoredProgress = {}
-    for item_id in item_ids:
-        row = connection.execute(query, (item_id,)).fetchone()
-        stored[item_id] = None if row is None else tuple(row)
+    for record_id in ids:
+        row = connection.execute(query, (record_id,)).fetchone()
+        stored[record_id] = None if row is None else tuple(row)
     return stored
 
 
@@ -885,28 +914,28 @@ def restore_stored_progress(
     stored: StoredProgress,
     *,
     expected: StoredProgress,
+    table: ProgressTable = ITEM_PROGRESS,
 ) -> bool:
     """Put rows from read_stored_progress() back, in one transaction.
 
-    This is the undo path: rows return byte for byte, and items that had
-    no progress row lose the one added since. Only the given items are
+    This is the undo path: rows return byte for byte, and records that had
+    no progress row lose the one added since. Only the given records are
     touched. Nothing is written, and the result is False, unless the rows
     still hold the expected values.
     """
     insert = (
-        f"INSERT OR REPLACE INTO user_item_progress "
-        f"({', '.join(_PROGRESS_COLUMNS)}) "
-        f"VALUES ({', '.join('?' for _ in _PROGRESS_COLUMNS)})"
+        f"INSERT OR REPLACE INTO {table.name} "
+        f"({', '.join(table.columns)}) "
+        f"VALUES ({', '.join('?' for _ in table.columns)})"
     )
+    delete = f"DELETE FROM {table.name} WHERE {table.columns[0]} = ?"
     with transaction(connection):
-        current = read_stored_progress(connection, expected)
+        current = read_stored_progress(connection, expected, table)
         if not same_progress(current, expected):
             return False
-        for item_id, row in stored.items():
+        for record_id, row in stored.items():
             if row is None:
-                connection.execute(
-                    "DELETE FROM user_item_progress WHERE item_id = ?", (item_id,)
-                )
+                connection.execute(delete, (record_id,))
             else:
                 connection.execute(insert, row)
     return True
@@ -1012,7 +1041,7 @@ def unresolved_progress_count(connection: sqlite3.Connection) -> int:
               )
         ) + (
             SELECT COUNT(*) FROM user_source_progress AS p
-            WHERE p.level > 0
+            WHERE (p.level > 0 OR p.marked_level > 0)
               AND NOT EXISTS (
                   SELECT 1 FROM mastery_sources AS s WHERE s.id = p.source_id
               )
@@ -1026,7 +1055,11 @@ def unresolved_progress_count(connection: sqlite3.Connection) -> int:
 
 @dataclass(frozen=True)
 class SourceOverviewRow:
-    """One catalog Mastery source joined with personal progress."""
+    """One catalog Mastery source joined with personal progress.
+
+    level and steel_path are what counts everywhere outside the import:
+    what an import confirmed, plus what the player marked by hand.
+    """
 
     source_id: str
     kind: MasterySourceKind
@@ -1037,10 +1070,40 @@ class SourceOverviewRow:
     is_active: bool
     level: int
     steel_path: bool
+    confirmed_level: int
+    confirmed_steel_path: bool
+
+    @property
+    def level_marked(self) -> bool:
+        return self.level > self.confirmed_level
+
+    @property
+    def steel_path_marked(self) -> bool:
+        return self.steel_path and not self.confirmed_steel_path
+
+    @property
+    def is_marked(self) -> bool:
+        return self.level_marked or self.steel_path_marked
+
+    @property
+    def marked_mastery(self) -> int:
+        """The part of earned_mastery that rests on marks alone."""
+        return self.earned_mastery - self.confirmed_mastery
+
+    @property
+    def confirmed_mastery(self) -> int:
+        """What the game reported, without any mark."""
+        return source_earned(
+            self.kind,
+            self.max_level,
+            self.points_per_level,
+            self.confirmed_level,
+            self.confirmed_steel_path,
+        )
 
     @property
     def earned_mastery(self) -> int:
-        """Credited Mastery, with the Steel Path."""
+        """Mastery of the source, marks and the Steel Path included."""
         return source_earned(
             self.kind,
             self.max_level,
@@ -1070,7 +1133,11 @@ class SourceOverviewRow:
 
 _SOURCE_COLUMNS = """
     s.id, s.kind, s.name, s.group_name, s.max_level, s.points_per_level,
-    s.is_active, p.level, p.steel_path
+    s.is_active,
+    MAX(COALESCE(p.level, 0), COALESCE(p.marked_level, 0)) AS level,
+    COALESCE(p.steel_path, 0) OR COALESCE(p.marked_steel_path, 0) AS steel_path,
+    COALESCE(p.level, 0) AS confirmed_level,
+    COALESCE(p.steel_path, 0) AS confirmed_steel_path
 """
 
 
@@ -1083,8 +1150,10 @@ def _source_from_row(row: sqlite3.Row) -> SourceOverviewRow:
         max_level=row["max_level"],
         points_per_level=row["points_per_level"],
         is_active=bool(row["is_active"]),
-        level=row["level"] or 0,
+        level=row["level"],
         steel_path=bool(row["steel_path"]),
+        confirmed_level=row["confirmed_level"],
+        confirmed_steel_path=bool(row["confirmed_steel_path"]),
     )
 
 
@@ -1132,8 +1201,11 @@ def has_mastery_sources(connection: sqlite3.Connection) -> bool:
 
 
 def credited_source_mastery(connection: sqlite3.Connection) -> int:
-    """Mastery from stored progress on catalog sources, inactive ones included."""
-    return sum(row.earned_mastery for row in source_overview(connection))
+    """Mastery the game reported for catalog sources, inactive ones included.
+
+    Marks are left out: they are the player's word, not the game's.
+    """
+    return sum(row.confirmed_mastery for row in source_overview(connection))
 
 
 def raise_source_progress(
@@ -1143,12 +1215,13 @@ def raise_source_progress(
     level: int,
     steel_path: bool,
 ) -> bool:
-    """Raise one source's progress; return whether a row was written.
+    """Raise one source's confirmed progress; return whether it wrote a row.
 
     Like raise_credited_rank() this only adds: the stored values are read
-    again here, a higher level and a set Steel Path are kept. Only the new
-    values are validated, so an odd restored row cannot block an import.
-    The caller owns the transaction and the backup.
+    again here, a higher level and a set Steel Path are kept. Marks that the
+    new values cover disappear. Only the new values are validated, so an odd
+    restored row cannot block an import. The caller owns the transaction and
+    the backup.
     """
     violations = source_violations(
         row.kind, row.max_level, level=level, steel_path=steel_path
@@ -1160,39 +1233,230 @@ def raise_source_progress(
         raise ProgressValidationError(
             f"progress for {row.source_id!r} violates Mastery rules: {detail}"
         )
-    current = connection.execute(
-        "SELECT level, steel_path FROM user_source_progress WHERE source_id = ?",
-        (row.source_id,),
-    ).fetchone()
-    stored_level = 0 if current is None else current["level"]
-    stored_steel_path = False if current is None else bool(current["steel_path"])
-    new_level = max(level, stored_level)
-    new_steel_path = steel_path or stored_steel_path
-    if (new_level, new_steel_path) == (stored_level, stored_steel_path):
+    stored = _stored_source_values(connection, row.source_id)
+    old_level, old_steel_path, marked_level, marked_steel_path = stored
+    new_level = max(level, old_level)
+    new_steel_path = int(steel_path or old_steel_path)
+    values = (
+        new_level,
+        new_steel_path,
+        marked_level if marked_level > new_level else 0,
+        0 if new_steel_path else marked_steel_path,
+    )
+    if values == stored:
         return False
+    _write_source_values(
+        connection, row.source_id, values, name=row.name, kind=row.kind.value
+    )
+    return True
+
+
+def set_source_marks(
+    connection: sqlite3.Connection,
+    source_id: str,
+    *,
+    level: int | None = None,
+    steel_path: bool | None = None,
+) -> bool:
+    """Mark one source by hand; return whether anything changed.
+
+    level and steel_path are the state the player wants to see, and None
+    keeps what is there. Marking the Steel Path also completes the normal
+    mode, and removing that removes the Steel Path too. Only what goes
+    beyond confirmed progress is stored, and confirmed progress itself never
+    changes here. The operation owns its transaction.
+    """
+    with transaction(connection):
+        if get_profile_import_state(connection) is None:
+            raise ProgressValidationError("marks need a profile import first")
+        source = connection.execute(
+            "SELECT kind, name, max_level, is_active FROM mastery_sources "
+            "WHERE id = ?",
+            (source_id,),
+        ).fetchone()
+        if source is None:
+            raise ProgressValidationError(f"{source_id!r} is not in the catalog")
+        stored = _stored_source_values(connection, source_id)
+        confirmed_level, confirmed_steel_path, marked_level, marked_steel_path = (
+            stored
+        )
+        current_level = max(confirmed_level, marked_level)
+        current_steel_path = bool(confirmed_steel_path or marked_steel_path)
+        new_level = current_level if level is None else level
+        if level is None and steel_path:
+            new_level = max(new_level, 1)
+        new_steel_path = (
+            current_steel_path and new_level > 0
+            if steel_path is None
+            else steel_path
+        )
+        # Only what this edit sets is validated, so that an odd restored
+        # value can still be removed or left alone.
+        violations = source_violations(
+            MasterySourceKind(source["kind"]),
+            source["max_level"],
+            level=(
+                min(new_level, source["max_level"])
+                if new_level == current_level
+                else new_level
+            ),
+            steel_path=bool(steel_path),
+        )
+        if violations:
+            detail = "; ".join(
+                f"{violation.rule}: {violation.message}" for violation in violations
+            )
+            raise ProgressValidationError(
+                f"mark for {source_id!r} violates Mastery rules: {detail}"
+            )
+        if new_level < confirmed_level or (
+            confirmed_steel_path and not new_steel_path
+        ):
+            raise ProgressValidationError(
+                f"progress for {source_id!r} that an import confirmed cannot be "
+                f"lowered by hand"
+            )
+        marks = (
+            new_level if new_level > confirmed_level else 0,
+            int(new_steel_path and not confirmed_steel_path),
+        )
+        if not source["is_active"] and (
+            marks[0] not in (0, marked_level) or marks[1] > marked_steel_path
+        ):
+            raise ProgressValidationError(
+                f"{source_id!r} is no longer in the catalog: its mark can only "
+                f"be removed"
+            )
+        if marks == (marked_level, marked_steel_path):
+            return False
+        _write_source_values(
+            connection,
+            source_id,
+            (confirmed_level, confirmed_steel_path, *marks),
+            name=source["name"],
+            kind=source["kind"],
+        )
+    return True
+
+
+def remove_source_marks(
+    connection: sqlite3.Connection,
+    source_id: str,
+    *,
+    marked_level: int,
+    marked_steel_path: bool,
+) -> bool:
+    """Remove the given marks of one source; never confirmed progress.
+
+    This is what an import does with marks the player chose to drop. A level
+    mark that changed since it was listed is kept, and so is a Steel Path
+    mark that was not listed, unless no completed level remains under it.
+    The caller owns the transaction and the backup.
+    """
+    stored = _stored_source_values(connection, source_id)
+    level, steel_path, old_level_mark, old_steel_path_mark = stored
+    level_mark = 0 if old_level_mark == marked_level else old_level_mark
+    steel_path_mark = 0 if marked_steel_path else old_steel_path_mark
+    if not max(level, level_mark):
+        steel_path_mark = 0
+    values = (level, steel_path, level_mark, steel_path_mark)
+    if values == stored:
+        return False
+    _write_source_values(connection, source_id, values)
+    return True
+
+
+def _stored_source_values(
+    connection: sqlite3.Connection, source_id: str
+) -> tuple[int, int, int, int]:
+    """level, steel_path, marked_level, marked_steel_path; zeros without a row."""
+    row = connection.execute(
+        "SELECT level, steel_path, marked_level, marked_steel_path "
+        "FROM user_source_progress WHERE source_id = ?",
+        (source_id,),
+    ).fetchone()
+    return (0, 0, 0, 0) if row is None else tuple(row)
+
+
+def _write_source_values(
+    connection: sqlite3.Connection,
+    source_id: str,
+    values: tuple[int, int, int, int],
+    *,
+    name: str | None = None,
+    kind: str | None = None,
+) -> None:
+    """Store the four values of one source, deleting a row that holds none.
+
+    Without a name or kind the stored identity hints are kept.
+    """
+    if not any(values):
+        connection.execute(
+            "DELETE FROM user_source_progress WHERE source_id = ?", (source_id,)
+        )
+        return
     connection.execute(
         """
         INSERT INTO user_source_progress (
-            source_id, level, steel_path, last_known_name, last_known_kind,
-            updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?)
+            source_id, level, steel_path, marked_level, marked_steel_path,
+            last_known_name, last_known_kind, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(source_id) DO UPDATE SET
             level = excluded.level,
             steel_path = excluded.steel_path,
-            last_known_name = excluded.last_known_name,
-            last_known_kind = excluded.last_known_kind,
+            marked_level = excluded.marked_level,
+            marked_steel_path = excluded.marked_steel_path,
+            last_known_name = COALESCE(excluded.last_known_name, last_known_name),
+            last_known_kind = COALESCE(excluded.last_known_kind, last_known_kind),
             updated_at = excluded.updated_at
         """,
-        (
-            row.source_id,
-            new_level,
-            int(new_steel_path),
-            row.name,
-            row.kind.value,
-            utc_now(),
-        ),
+        (source_id, *values, name, kind, utc_now()),
     )
-    return True
+
+
+@dataclass(frozen=True)
+class SourceMark:
+    """The marks of one stored source, known to the catalog or not."""
+
+    source_id: str
+    name: str | None
+    kind: str | None
+    group: str | None
+    max_level: int | None
+    confirmed_level: int
+    confirmed_steel_path: bool
+    marked_level: int
+    marked_steel_path: bool
+
+
+def source_marks(connection: sqlite3.Connection) -> list[SourceMark]:
+    """Every source with a mark, ordered by source_id."""
+    rows = connection.execute(
+        """
+        SELECT p.source_id, COALESCE(s.name, p.last_known_name) AS name,
+               COALESCE(s.kind, p.last_known_kind) AS kind, s.group_name,
+               s.max_level, p.level, p.steel_path, p.marked_level,
+               p.marked_steel_path
+        FROM user_source_progress AS p
+        LEFT JOIN mastery_sources AS s ON s.id = p.source_id
+        WHERE p.marked_level > 0 OR p.marked_steel_path = 1
+        ORDER BY p.source_id
+        """
+    )
+    return [
+        SourceMark(
+            source_id=row["source_id"],
+            name=row["name"],
+            kind=row["kind"],
+            group=row["group_name"],
+            max_level=row["max_level"],
+            confirmed_level=row["level"],
+            confirmed_steel_path=bool(row["steel_path"]),
+            marked_level=row["marked_level"],
+            marked_steel_path=bool(row["marked_steel_path"]),
+        )
+        for row in rows
+    ]
 
 
 @dataclass(frozen=True)
@@ -1205,13 +1469,16 @@ class SourceProgress:
     updated_at: str
     name: str | None
     kind: str | None
+    marked_level: int = 0
+    marked_steel_path: bool = False
 
 
 def export_source_rows(connection: sqlite3.Connection) -> list[SourceProgress]:
     """Source progress ordered by source_id, hints preferring the catalog."""
     rows = connection.execute(
         """
-        SELECT p.source_id, p.level, p.steel_path, p.updated_at,
+        SELECT p.source_id, p.level, p.steel_path, p.marked_level,
+               p.marked_steel_path, p.updated_at,
                COALESCE(s.name, p.last_known_name) AS name,
                COALESCE(s.kind, p.last_known_kind) AS kind
         FROM user_source_progress AS p
@@ -1227,6 +1494,8 @@ def export_source_rows(connection: sqlite3.Connection) -> list[SourceProgress]:
             updated_at=row["updated_at"],
             name=row["name"],
             kind=row["kind"],
+            marked_level=row["marked_level"],
+            marked_steel_path=bool(row["marked_steel_path"]),
         )
         for row in rows
     ]
@@ -1243,15 +1512,17 @@ def replace_all_source_progress(
     connection.executemany(
         """
         INSERT INTO user_source_progress (
-            source_id, level, steel_path, last_known_name, last_known_kind,
-            updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?)
+            source_id, level, steel_path, marked_level, marked_steel_path,
+            last_known_name, last_known_kind, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         """,
         [
             (
                 row.source_id,
                 row.level,
                 int(row.steel_path),
+                row.marked_level,
+                int(row.marked_steel_path),
                 row.name,
                 row.kind,
                 row.updated_at,

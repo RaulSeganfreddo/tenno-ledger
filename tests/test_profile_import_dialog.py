@@ -1,6 +1,7 @@
 """GUI tests for the Warframe profile import flow."""
 
 import json
+from dataclasses import replace
 
 import pytest
 from PySide6.QtCore import Qt
@@ -22,10 +23,15 @@ from tenno_ledger.ui.profile_import import (
 from tenno_ledger.ui.settings import SettingsPage
 
 from source_helpers import (
+    NODE,
+    PILOTING,
     full_profile,
     install_source_catalog,
+    make_source,
     mission,
+    record_import,
     source_progress,
+    stored_values,
 )
 from ui_helpers import (
     ITEM_ALPHA,
@@ -264,3 +270,122 @@ def test_confirmed_import_reports_the_sources(
     assert import_warframe_profile(conn, tmp_path / "import-backups") is True
     assert "Updated 1 mission(s)" in messages["information"][0]
     assert source_progress(conn) == {"de:SolNode1": (1, 0)}
+
+
+def marked_plan(conn, **options):
+    """Gaia marked on both paths and Piloting to 8; the profile confirms part."""
+    install_source_catalog(conn)
+    record_import(conn)
+    database.set_source_marks(conn, NODE, steel_path=True)
+    database.set_source_marks(conn, PILOTING, level=8)
+    text = full_profile((ITEM_ALPHA, 0), **options)
+    return plan_import(conn, parse_profile(text))
+
+
+def test_preview_lists_confirmed_and_unconfirmed_marks(qtbot, conn) -> None:
+    plan = marked_plan(
+        conn, missions=(mission("SolNode1"),), skills={"LPS_PILOTING": 5}
+    )
+    dialog = ProfileImportDialog(plan)
+    qtbot.addWidget(dialog)
+    assert cells(dialog._source_table) == [
+        [
+            "Gaia",
+            "Mission",
+            "Earth",
+            "Not completed (marked by you: Completed, Steel Path)",
+            "Completed",
+        ],
+        [
+            "Piloting",
+            "Intrinsic",
+            "Railjack",
+            "Rank 0 / 10 (marked by you: Rank 8 / 10)",
+            "Rank 5 / 10",
+        ],
+    ]
+    assert cells(dialog._mark_table) == [
+        ["Gaia", "Mission", "Earth", "Steel Path"],
+        ["Piloting", "Intrinsic", "Railjack", "Rank 8 / 10"],
+    ]
+    assert "2 of them have marks you made" in dialog._summary.text()
+    assert not dialog._mark_table.isHidden()
+    assert not dialog._remove_marks.isHidden()
+    assert dialog.remove_unconfirmed is False  # off by default
+    assert dialog._import_button.isEnabled()
+
+
+def test_preview_lists_only_the_first_unconfirmed_marks(qtbot, conn) -> None:
+    plan = marked_plan(conn)
+    plan = replace(plan, unconfirmed=plan.unconfirmed[:1] * 1_200)
+    dialog = ProfileImportDialog(plan)
+    qtbot.addWidget(dialog)
+    assert dialog._mark_table.rowCount() == 1_000
+    assert dialog._remove_marks.text() == "Remove all 1,200 marks when importing"
+    assert any(
+        "(1,200, the first 1,000 are listed)" in label.text()
+        for label in dialog.findChildren(QLabel)
+    )
+
+
+def test_removing_marks_alone_enables_the_import_button(qtbot, conn) -> None:
+    install_source_catalog(conn)
+    # The same counts as this profile gives, so only the mark could change.
+    conn.execute(
+        "INSERT INTO profile_import_state VALUES "
+        "(1, '2026-08-26T00:00:00Z', 1, 0, 0)"
+    )
+    database.set_source_marks(conn, NODE, level=1)
+    plan = plan_import(conn, parse_profile(full_profile(("/Lotus/Unknown", 0))))
+    dialog = ProfileImportDialog(plan)
+    qtbot.addWidget(dialog)
+    assert not dialog._import_button.isEnabled()
+    assert dialog._table.isHidden() and not dialog._mark_table.isHidden()
+    assert "nothing to import" not in dialog._summary.text()
+    dialog._remove_marks.setChecked(True)
+    assert dialog._import_button.isEnabled()
+    dialog._remove_marks.setChecked(False)
+    assert not dialog._import_button.isEnabled()
+
+
+def test_preview_without_marks_has_no_check_box(qtbot, conn) -> None:
+    install_source_catalog(conn)
+    dialog = ProfileImportDialog(
+        plan_import(conn, parse_profile(full_profile((ITEM_ALPHA, 0))))
+    )
+    qtbot.addWidget(dialog)
+    assert dialog._mark_table.isHidden() and dialog._remove_marks.isHidden()
+
+
+def test_preview_shows_a_marked_name_as_it_is(qtbot, conn) -> None:
+    install_source_catalog(conn, [make_source("SolNode9", name=HOSTILE)])
+    record_import(conn)
+    database.set_source_marks(conn, "de:SolNode9", level=1)
+    dialog = ProfileImportDialog(
+        plan_import(conn, parse_profile(full_profile((ITEM_ALPHA, 0))))
+    )
+    qtbot.addWidget(dialog)
+    assert dialog._mark_table.item(0, 0).text() == HOSTILE
+    for label in dialog.findChildren(QLabel):
+        assert HOSTILE not in label.text()
+
+
+@pytest.mark.parametrize(
+    ("remove", "stored"), [(False, (0, 0, 1, 0)), (True, None)]
+)
+def test_the_check_box_decides_what_happens_to_marks(
+    qtbot, conn, tmp_path, monkeypatch, messages, remove, stored
+) -> None:
+    install_source_catalog(conn)
+    record_import(conn)
+    database.set_source_marks(conn, NODE, level=1)
+    choose(monkeypatch, tmp_path, full_profile((ITEM_ALPHA, 450_000)))
+
+    def confirm(dialog):
+        dialog._remove_marks.setChecked(remove)
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(ProfileImportDialog, "exec", confirm)
+    assert import_warframe_profile(conn, tmp_path / "import-backups") is True
+    assert stored_values(conn).get(NODE) == stored
+    assert ("Removed your unconfirmed marks" in messages["information"][0]) is remove

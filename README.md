@@ -88,7 +88,9 @@ for the new item. If it happens to you, please open an issue with the error.
   **Edit → Undo** takes them back. Selecting several items with Ctrl or Shift
   offers the same actions for all of them.
 - **Star Chart** lists the missions, Junctions, and Intrinsics that give Mastery,
-  by star system, with a filter for what you still have to do. It is read-only.
+  by star system, with a filter for what you still have to do. Between two
+  imports you can mark what you have played: tick a mission or Junction, or
+  raise the rank of an Intrinsic.
 - **Settings** switches between the dark and light theme, and exports or restores
   personal progress.
 
@@ -116,9 +118,15 @@ change which items you own, because the profile does not contain that. Items
 that need gilding are assumed to be gilded.
 
 It also saves your completed Star Chart missions, Junctions, and Intrinsics. They
-appear on the Star Chart page and in the account total on the Dashboard, and they
-change only when you import again. Exports include them; restoring an export made
-by an older version leaves them as they are.
+appear on the Star Chart page and in the account total on the Dashboard. Exports
+include them; restoring an export made by an older version leaves them as they
+are.
+
+What you mark by hand is kept apart from what an import reported. Reported
+progress cannot be changed by hand, and a mark can be removed or undone. The
+next import confirms the marks your profile reports. It lists the other ones and
+keeps them, unless you choose to remove them: the saved file may be older than
+your mark.
 
 The saved page contains your account ID, display name, and clan: do not share
 it, and delete it when you no longer need it.
@@ -128,9 +136,9 @@ shown after the import. Settings lists both folders.
 
 ## Limits
 
-- Account Mastery appears only after an import, and is as recent as that import
-  and your own edits. If the profile holds something the catalog does not know,
-  the total is shown as "at least".
+- Account Mastery appears only after an import, and is as recent as that import,
+  your own edits, and your marks. If the profile holds something the catalog does
+  not know, the total is shown as "at least".
 - Reaching the points is not reaching the rank: the game also asks for its test.
 - It does not know whether an item can currently be obtained.
 

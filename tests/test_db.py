@@ -56,6 +56,26 @@ def test_transaction_commits_and_rolls_back(tmp_path: Path) -> None:
         connection.close()
 
 
+def test_a_failed_commit_is_rolled_back(tmp_path: Path) -> None:
+    connection = connect(tmp_path / "data.db")
+    try:
+        connection.executescript(
+            "CREATE TABLE parent (id INTEGER PRIMARY KEY);"
+            "CREATE TABLE child (parent_id INTEGER REFERENCES parent(id) "
+            "DEFERRABLE INITIALLY DEFERRED);"
+        )
+        # The deferred constraint is only checked by the commit itself.
+        with pytest.raises(sqlite3.IntegrityError):
+            with transaction(connection):
+                connection.execute("INSERT INTO child (parent_id) VALUES (99)")
+        assert not connection.in_transaction
+        assert connection.execute("SELECT COUNT(*) FROM child").fetchone()[0] == 0
+        with transaction(connection):
+            connection.execute("INSERT INTO parent (id) VALUES (1)")
+    finally:
+        connection.close()
+
+
 def test_create_backup_produces_independent_copy(tmp_path: Path) -> None:
     connection = connect(tmp_path / "data.db")
     try:

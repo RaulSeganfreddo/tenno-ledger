@@ -10,6 +10,7 @@ from pathlib import Path
 from PySide6.QtCore import QStandardPaths, Qt
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QCheckBox,
     QDialog,
     QDialogButtonBox,
     QFileDialog,
@@ -29,9 +30,10 @@ from tenno_ledger.ui.star_chart import KIND_LABELS
 
 _COLUMNS = ("Item", "Category", "Current rank", "New rank", "Also set")
 _SOURCE_COLUMNS = ("Name", "Type", "Group", "Current", "New")
+_MARK_COLUMNS = ("Name", "Type", "Group", "Marked by you")
 _NOT_CHANGED = "No data was changed."
-# A crafted file can hold millions of unknown identifiers; showing them all
-# would exhaust the memory.
+# A crafted file can hold millions of unknown identifiers or marks; showing them
+# all would exhaust the memory.
 _MAX_SHOWN = 1_000
 
 
@@ -59,10 +61,16 @@ def import_warframe_profile(connection, backups_dir: Path, parent=None) -> bool:
             f"The profile could not be read.\n\n{exc}\n\n{_NOT_CHANGED}",
         )
         return False
-    if ProfileImportDialog(plan, parent).exec() != QDialog.DialogCode.Accepted:
+    dialog = ProfileImportDialog(plan, parent)
+    if dialog.exec() != QDialog.DialogCode.Accepted:
         return False
     try:
-        result = profile_import.apply_import(connection, plan, backups_dir)
+        result = profile_import.apply_import(
+            connection,
+            plan,
+            backups_dir,
+            remove_unconfirmed=dialog.remove_unconfirmed,
+        )
     except (
         OSError,
         sqlite3.Error,
@@ -81,6 +89,11 @@ def import_warframe_profile(connection, backups_dir: Path, parent=None) -> bool:
         lines.append(
             f"Updated {result.sources_raised:,} mission(s), Junction(s), and "
             f"Intrinsic(s)."
+        )
+    if result.marks_removed:
+        lines.append(
+            f"Removed your unconfirmed marks of {result.marks_removed:,} "
+            f"mission(s), Junction(s), and Intrinsic(s)."
         )
     QMessageBox.information(
         parent,
@@ -120,9 +133,7 @@ class ProfileImportDialog(QDialog):
                     change.row.name,
                     KIND_LABELS[change.row.kind],
                     change.row.group,
-                    _progress_text(
-                        change.row, change.row.level, change.row.steel_path
-                    ),
+                    _current_text(change.row),
                     _progress_text(
                         change.row, change.new_level, change.new_steel_path
                     ),
@@ -130,14 +141,49 @@ class ProfileImportDialog(QDialog):
                 for change in plan.source_changes
             ],
         )
+        self._mark_table = _table(
+            _MARK_COLUMNS,
+            [
+                (
+                    mark.name or mark.source_id,
+                    _kind_text(mark.kind),
+                    mark.group or "",
+                    _mark_text(mark.kind, mark.level, mark.steel_path, mark.max_level),
+                )
+                for mark in plan.unconfirmed[:_MAX_SHOWN]
+            ],
+        )
+        # The list can be cut short, but every mark is removed.
+        marks = (
+            f"all {len(plan.unconfirmed):,}"
+            if len(plan.unconfirmed) > _MAX_SHOWN
+            else "these"
+        )
+        self._remove_marks = QCheckBox(f"Remove {marks} marks when importing")
 
         layout = QVBoxLayout(self)
         layout.addWidget(self._summary)
         layout.addWidget(self._table, 1)
         layout.addWidget(self._source_table, 1)
         # An empty table only stays when there is nothing else to show.
-        self._table.setVisible(bool(plan.changes) or not plan.source_changes)
+        self._table.setVisible(
+            bool(plan.changes) or not (plan.source_changes or plan.unconfirmed)
+        )
         self._source_table.setVisible(bool(plan.source_changes))
+        if plan.unconfirmed:
+            count = f"{len(plan.unconfirmed):,}"
+            if len(plan.unconfirmed) > _MAX_SHOWN:
+                count += f", the first {_MAX_SHOWN:,} are listed"
+            layout.addWidget(
+                _plain_label(
+                    f"Marked by you and not confirmed by this profile ({count}). "
+                    f"The saved file may be older than your marks:"
+                )
+            )
+            layout.addWidget(self._mark_table, 1)
+            layout.addWidget(self._remove_marks)
+        self._mark_table.setVisible(bool(plan.unconfirmed))
+        self._remove_marks.setVisible(bool(plan.unconfirmed))
 
         self._not_imported = QPlainTextEdit()
         self._not_imported.setReadOnly(True)
@@ -160,12 +206,20 @@ class ProfileImportDialog(QDialog):
         self._import_button = buttons.addButton(
             "Import", QDialogButtonBox.ButtonRole.AcceptRole
         )
-        self._import_button.setEnabled(plan.offers_import)
+        self._import_button.setEnabled(plan.offers(False))
+        self._remove_marks.toggled.connect(
+            lambda remove: self._import_button.setEnabled(plan.offers(remove))
+        )
         cancel = buttons.button(QDialogButtonBox.StandardButton.Cancel)
         cancel.setDefault(True)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+
+    @property
+    def remove_unconfirmed(self) -> bool:
+        """Whether the player asked to drop the unconfirmed marks."""
+        return self._remove_marks.isChecked()
 
 
 def _table(headers: tuple[str, ...], rows: list[tuple[str, ...]]) -> QTableWidget:
@@ -193,6 +247,44 @@ def _progress_text(row, level: int, steel_path: bool) -> str:
     return "Completed, Steel Path" if steel_path else "Completed"
 
 
+def _current_text(row) -> str:
+    """Confirmed progress, and apart from it what the player marked.
+
+    Showing the two together would make a confirmation look like no change,
+    and a partial one look like progress being taken back.
+    """
+    text = _progress_text(row, row.confirmed_level, row.confirmed_steel_path)
+    if not row.is_marked:
+        return text
+    marked = _mark_text(
+        row.kind,
+        row.level if row.level_marked else 0,
+        row.steel_path_marked,
+        row.max_level,
+    )
+    return f"{text} (marked by you: {marked})"
+
+
+def _mark_text(
+    kind: str | None, level: int, steel_path: bool, max_level: int | None
+) -> str:
+    if kind == MasterySourceKind.INTRINSIC:
+        return f"Rank {level}" if max_level is None else f"Rank {level} / {max_level}"
+    parts = []
+    if level:
+        parts.append("Completed")
+    if steel_path:
+        parts.append("Steel Path")
+    return ", ".join(parts)
+
+
+def _kind_text(kind: str | None) -> str:
+    """The type in words; empty for a source nothing describes."""
+    return next(
+        (label for known, label in KIND_LABELS.items() if known.value == kind), ""
+    )
+
+
 def _plain_label(text: str) -> QLabel:
     label = QLabel()
     label.setTextFormat(Qt.TextFormat.PlainText)
@@ -204,7 +296,7 @@ def _plain_label(text: str) -> QLabel:
 def _summary_text(plan: profile_import.ImportPlan) -> str:
     if plan.changes:
         lines = [f"{len(plan.changes):,} item(s) will get a higher credited rank."]
-    elif plan.offers_import:
+    elif plan.offers_import or plan.unconfirmed:
         lines = ["No credited rank would go up."]
     else:
         lines = ["There is nothing to import: no credited rank would go up."]
@@ -227,6 +319,9 @@ def _summary_text(plan: profile_import.ImportPlan) -> str:
             f"{len(plan.source_changes):,} mission(s), Junction(s), and "
             f"Intrinsic(s) will be updated."
         )
+        confirmed = sum(change.row.is_marked for change in plan.source_changes)
+        if confirmed:
+            lines.append(f"{confirmed:,} of them have marks you made.")
     else:
         lines.append("No Star Chart, Junction, or Intrinsic progress would go up.")
     if plan.unreadable:

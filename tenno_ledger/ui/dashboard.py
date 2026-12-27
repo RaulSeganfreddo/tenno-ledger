@@ -359,6 +359,12 @@ def _note_text(
                 f"gilding are gilded; if one is not, correct its rank in the "
                 f"catalog."
             )
+        if account.marked_sources > 0:
+            lines.append(
+                f"It includes {account.marked_mastery:,} Mastery that rests only "
+                f"on your marks, on {account.marked_sources:,} mission(s), "
+                f"Junction(s), or Intrinsic(s)."
+            )
         if account.inactive_mastery > 0:
             lines.append(
                 f"It includes {account.inactive_mastery:,} Mastery from missions "

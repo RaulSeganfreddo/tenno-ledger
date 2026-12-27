@@ -1,8 +1,10 @@
 """Applies progress edits and remembers how to undo them.
 
 Every edit in the interface goes through ProgressEditor, so each one is
-saved at once and can be reversed with a single step. The stored rows are
-compared and restored by the db module; no Mastery rule lives here.
+saved at once and can be reversed with a single step. Equipment edits and
+Star Chart marks share one history, so an undo always reverses the latest
+edit of either kind. The stored rows are compared and restored by the db
+module; no Mastery rule lives here.
 """
 
 import time
@@ -20,6 +22,7 @@ MERGE_SECONDS = 3.0
 
 @dataclass
 class _Step:
+    table: database.ProgressTable
     label: str
     before: database.StoredProgress
     after: database.StoredProgress
@@ -32,6 +35,8 @@ class ProgressEditor(QObject):
 
     # Item ids whose stored progress changed.
     changed = Signal(list)
+    # Mastery source ids whose stored progress changed.
+    sources_changed = Signal(list)
     # A finished edit worth announcing, in words.
     announced = Signal(str)
     # The label of the next step to undo, or "" when there is none.
@@ -51,17 +56,49 @@ class ProgressEditor(QObject):
         announce: bool = False,
         merge_key: str | None = None,
     ) -> bool:
-        """Run one database operation; return whether anything changed.
+        """Run one equipment edit; return whether anything changed.
 
         Failures propagate before anything is recorded: the operations
         are atomic, so there is nothing to undo. Edits with the same
         merge_key in quick succession (typing a note, stepping a rank)
         become one undo step.
         """
-        ids = list(item_ids)
-        before = database.read_stored_progress(self._connection, ids)
+        return self._apply(
+            database.ITEM_PROGRESS, label, item_ids, operation, announce, merge_key
+        )
+
+    def apply_sources(
+        self,
+        label: str,
+        source_ids: Iterable[str],
+        operation: Callable[[], object],
+        *,
+        announce: bool = False,
+        merge_key: str | None = None,
+    ) -> bool:
+        """Run one edit of Mastery sources, like apply() for equipment."""
+        return self._apply(
+            database.SOURCE_PROGRESS,
+            label,
+            source_ids,
+            operation,
+            announce,
+            merge_key,
+        )
+
+    def _apply(
+        self,
+        table: database.ProgressTable,
+        label: str,
+        record_ids: Iterable[str],
+        operation: Callable[[], object],
+        announce: bool,
+        merge_key: str | None,
+    ) -> bool:
+        ids = list(record_ids)
+        before = database.read_stored_progress(self._connection, ids, table)
         operation()
-        after = database.read_stored_progress(self._connection, ids)
+        after = database.read_stored_progress(self._connection, ids, table)
         if database.same_progress(before, after):
             return False
         now = time.monotonic()
@@ -80,10 +117,12 @@ class ProgressEditor(QObject):
                 # Stepped back to where it started: nothing left to undo.
                 self._steps.pop()
                 label = self._steps[-1].label if self._steps else ""
+                # Announcing would name the edit before this one.
+                announce = False
         else:
-            self._steps.append(_Step(label, before, after, merge_key, now))
+            self._steps.append(_Step(table, label, before, after, merge_key, now))
             del self._steps[:-MAX_STEPS]
-        self.changed.emit(ids)
+        self._signal(table).emit(ids)
         self.history_changed.emit(label)
         if announce:
             self.announced.emit(label)
@@ -101,7 +140,7 @@ class ProgressEditor(QObject):
             return None
         step = self._steps[-1]
         unchanged = database.restore_stored_progress(
-            self._connection, step.before, expected=step.after
+            self._connection, step.before, expected=step.after, table=step.table
         )
         self._steps.pop()
         if self._steps:
@@ -110,8 +149,13 @@ class ProgressEditor(QObject):
         self.history_changed.emit(self._steps[-1].label if self._steps else "")
         if not unchanged:
             return None
-        self.changed.emit(list(step.before))
+        self._signal(step.table).emit(list(step.before))
         return step.label
+
+    def _signal(self, table: database.ProgressTable):
+        if table is database.SOURCE_PROGRESS:
+            return self.sources_changed
+        return self.changed
 
     def clear(self) -> None:
         """Forget the history, after an import or a restore."""

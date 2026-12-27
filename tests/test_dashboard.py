@@ -8,6 +8,7 @@ from tenno_ledger.db import (
     get_catalog_overview,
     overview_policy,
     replace_profile_import_state,
+    set_source_marks,
     upsert_progress,
 )
 from tenno_ledger.models import UserItemProgress
@@ -220,3 +221,16 @@ def test_removing_the_import_removes_the_account_total(qtbot, conn) -> None:
     assert page._account_card.isHidden()
     assert page._account_title.text() == page._account_total.text() == ""
     assert "not account Mastery" in page._note.text()
+
+
+def test_marks_are_included_and_disclosed(qtbot, conn) -> None:
+    page = account_dashboard(qtbot, conn)
+    assert "your marks" not in page._note.text()
+    set_source_marks(conn, "de:SolNode1", steel_path=True)
+    set_source_marks(conn, "de:LPS_DRIFT_RIDING", level=2)
+    page.refresh()
+    assert page._account_total.text() == "18,048"
+    assert (
+        "It includes 3,024 Mastery that rests only on your marks, on 2 mission(s), "
+        "Junction(s), or Intrinsic(s)." in page._note.text()
+    )

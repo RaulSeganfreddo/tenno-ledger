@@ -36,12 +36,16 @@ from tenno_ledger.services.catalog import install_bundled_catalog
 from tenno_ledger.snapshot import SourceMetadata, build_snapshot, serialize
 
 from source_helpers import (
+    JUNCTION,
     NODE,
     PILOTING,
     install_source_catalog,
     personal_rows,
+    record_import,
     seed_source_progress,
+    set_stored,
     source_progress,
+    stored_values,
 )
 
 MIGRATIONS_DIR = Path(str(resource_files("tenno_ledger.migrations")))
@@ -563,3 +567,98 @@ def test_failed_restore_of_the_sources_rolls_back_the_items(
             conn, json.dumps(version_2_payload()), tmp_path / "restore-backups"
         )
     assert personal_rows(conn) == before
+
+
+# --- marks made by hand ------------------------------------------------------
+
+
+def test_marks_round_trip(conn, tmp_path) -> None:
+    install_source_catalog(conn)
+    record_import(conn)
+    set_stored(conn, NODE, 1, 0, 0, 1)
+    set_stored(conn, PILOTING, 4, 0, 6, 0)
+    set_stored(conn, JUNCTION, 0, 0, 1, 1)
+    baseline = personal_rows(conn)
+    text = export_progress(conn)
+    assert {
+        row["source_id"]: (row["marked_level"], row["marked_steel_path"])
+        for row in json.loads(text)["sources"]
+    } == {NODE: (0, True), PILOTING: (6, False), JUNCTION: (1, True)}
+    conn.execute("DELETE FROM user_source_progress")
+    restore_progress(conn, text, tmp_path / "restore-backups")
+    # The identity hints are the catalog names that the export added.
+    restored = stored_values(conn)
+    assert restored == {
+        NODE: (1, 0, 0, 1),
+        PILOTING: (4, 0, 6, 0),
+        JUNCTION: (0, 0, 1, 1),
+    }
+    assert personal_rows(conn)["profile_import_state"] == (
+        baseline["profile_import_state"]
+    )
+
+
+def test_version_2_without_marks_restores_none(conn, tmp_path) -> None:
+    install_source_catalog(conn)
+    record_import(conn)
+    set_stored(conn, NODE, 0, 0, 1, 0)
+    payload = version_2_payload([source_payload(source_id=PILOTING, steel_path=False)])
+    restore_progress(conn, json.dumps(payload), tmp_path / "restore-backups")
+    assert stored_values(conn) == {PILOTING: (1, 0, 0, 0)}
+
+
+def test_version_1_keeps_marks(conn, tmp_path) -> None:
+    install_source_catalog(conn)
+    set_stored(conn, NODE, 0, 0, 1, 1)
+    before = personal_rows(conn)["user_source_progress"]
+    restore_progress(conn, json.dumps(export_payload()), tmp_path / "restore-backups")
+    assert personal_rows(conn)["user_source_progress"] == before
+
+
+@pytest.mark.parametrize(
+    ("values", "expected"),
+    [
+        ({"level": 4, "marked_level": 4}, (4, 0, 0, 0)),
+        ({"level": 4, "marked_level": 2}, (4, 0, 0, 0)),
+        ({"level": 1, "steel_path": True, "marked_steel_path": True}, (1, 1, 0, 0)),
+        ({"level": 1, "marked_level": 3}, (1, 0, 3, 0)),
+        ({"level": 0, "marked_level": 1, "marked_steel_path": True}, (0, 0, 1, 1)),
+    ],
+)
+def test_redundant_marks_are_dropped(conn, tmp_path, values, expected) -> None:
+    payload = version_2_payload(
+        [source_payload(**{"steel_path": False, **values})]
+    )
+    restore_progress(conn, json.dumps(payload), tmp_path / "restore-backups")
+    assert stored_values(conn) == {"de:Gone": expected}
+
+
+@pytest.mark.parametrize(
+    ("values", "message"),
+    [
+        ({"marked_level": -1}, "marked_level"),
+        ({"marked_level": True}, "marked_level"),
+        ({"marked_level": None}, "marked_level"),
+        ({"marked_level": 10**6 + 1}, "marked_level is out of range"),
+        ({"marked_steel_path": 1}, "marked_steel_path"),
+        (
+            {"level": 0, "steel_path": False, "marked_steel_path": True},
+            "needs a completed or marked level",
+        ),
+        (
+            {"source_id": PILOTING, "steel_path": False, "marked_steel_path": True},
+            "no Steel Path",
+        ),
+    ],
+)
+def test_invalid_marks_fail_before_any_write(
+    conn, tmp_path, values, message: str
+) -> None:
+    install_source_catalog(conn)
+    seed_source_progress(conn)
+    before = personal_rows(conn)
+    payload = version_2_payload([source_payload(**values)])
+    with pytest.raises(ExportParseError, match=message):
+        restore_progress(conn, json.dumps(payload), tmp_path / "restore-backups")
+    assert personal_rows(conn) == before
+    assert list((tmp_path / "restore-backups").glob("*.db")) == []

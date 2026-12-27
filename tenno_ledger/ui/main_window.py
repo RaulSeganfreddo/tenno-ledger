@@ -121,7 +121,7 @@ class MainWindow(QMainWindow):
 
         self._dashboard = DashboardPage(connection, images)
         self._catalog = CatalogPage(connection, self._editor, images)
-        self._star_chart = StarChartPage(connection)
+        self._star_chart = StarChartPage(connection, self._editor)
         self._settings = SettingsPage(connection, self._data_dir, self._backups_dir)
         self._stack = QStackedWidget()
         self._pages: dict[str, QWidget] = {
@@ -151,6 +151,8 @@ class MainWindow(QMainWindow):
         self._undo_bar.undo_requested.connect(self.undo)
         self._editor.announced.connect(self._undo_bar.announce)
         self._editor.changed.connect(self._progress_edited)
+        # The Star Chart page updates its own rows.
+        self._editor.sources_changed.connect(self._sources_marked)
         self._catalog.notice.connect(self.show_warning)
 
         self._status_label = QLabel()
@@ -304,6 +306,22 @@ class MainWindow(QMainWindow):
         if self._stack.currentWidget() is self._dashboard:
             self._dashboard.refresh()
 
+    def _sources_marked(self, _source_ids: list[str]) -> None:
+        """A mark was saved or undone; items and their counts are unaffected."""
+        if self._stack.currentWidget() is self._dashboard:
+            self._dashboard.refresh()
+
+    def _flush_pages(self) -> bool:
+        """Save what is still being typed, before something else happens.
+
+        Returns False when a typed mark could not be saved and was dropped.
+        """
+        self._catalog.flush()
+        failure = self._star_chart.flush()
+        if failure:
+            self.show_warning(failure)
+        return not failure
+
     def _progress_replaced(self) -> None:
         """An import or a restore rewrote progress, so undo starts over."""
         self._editor.clear()
@@ -312,7 +330,9 @@ class MainWindow(QMainWindow):
 
     def undo(self) -> None:
         """Reverse the latest edit."""
-        self._catalog.flush()
+        if not self._flush_pages():
+            # The edit to take back is already gone; the one before it stays.
+            return
         had_steps = self._undo_action.isEnabled()
         try:
             label = self._editor.undo()
@@ -323,7 +343,7 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"Undone: {label}", 6000)
         elif had_steps:
             self.show_warning(
-                "Not undone: these items were changed again in the meantime."
+                "Not undone: this progress was changed again in the meantime."
             )
             self.refresh_all()
 
@@ -385,18 +405,18 @@ class MainWindow(QMainWindow):
         help_menu.addAction(about_action)
 
     def _import_profile(self) -> None:
-        self._catalog.flush()
+        self._flush_pages()
         if import_warframe_profile(self._connection, self._backups_dir, self):
             self._progress_replaced()
 
     def _export(self) -> None:
-        self._catalog.flush()
+        self._flush_pages()
         settings_actions.export_personal_state(
             self._connection, self._data_dir, self
         )
 
     def _restore(self) -> None:
-        self._catalog.flush()
+        self._flush_pages()
         if settings_actions.restore_personal_state(
             self._connection, self._backups_dir, self._data_dir, self
         ):
@@ -433,7 +453,16 @@ class MainWindow(QMainWindow):
         return answer == QMessageBox.StandardButton.Discard
 
     def closeEvent(self, event) -> None:
+        # Both pages save, even when the first one already failed.
         unsaved = self._catalog.flush()
+        dropped = self._star_chart.flush()
+        if dropped:
+            # Unlike the catalog form, the page shows the stored mark again, so
+            # there is nothing left to keep. The window stays open for another
+            # try, and closing it once more works.
+            QMessageBox.warning(self, "Mark not saved", literal(dropped))
+            event.ignore()
+            return
         if unsaved and not self._close_anyway(unsaved):
             event.ignore()
             return

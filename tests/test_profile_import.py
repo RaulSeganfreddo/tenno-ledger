@@ -10,6 +10,7 @@ import sqlite3
 import pytest
 
 from tenno_ledger import db as database
+from tenno_ledger.account import account_mastery
 from tenno_ledger.models import UserItemProgress
 from tenno_ledger.services import profile_import
 from tenno_ledger.services.profile_import import (
@@ -37,7 +38,10 @@ from source_helpers import (
     install_source_catalog,
     mission,
     personal_rows,
+    record_import,
+    set_stored,
     source_progress,
+    stored_values,
 )
 from ui_helpers import (
     ITEM_ALPHA,
@@ -717,4 +721,190 @@ def test_player_level_check(conn, player_level: int, missing: bool) -> None:
     )
     assert profile_import._points_after(conn, plan) == 15_048
     assert plan.reached_rank == 2
+    assert plan.missing_mastery is missing
+
+
+# --- marks made by hand ------------------------------------------------------
+
+
+def marked_catalog(conn) -> None:
+    """An earlier import, so that marks are possible."""
+    install_source_catalog(conn)
+    record_import(conn)
+
+
+def unconfirmed_of(plan) -> list[tuple[str, int, bool]]:
+    return [(mark.source_id, mark.level, mark.steel_path) for mark in plan.unconfirmed]
+
+
+def test_an_import_confirms_marks(conn, tmp_path) -> None:
+    marked_catalog(conn)
+    database.set_source_marks(conn, NODE, steel_path=True)
+    database.set_source_marks(conn, PILOTING, level=4)
+    points = account_mastery(conn).total
+    plan = planned(
+        conn,
+        XP,
+        missions=(mission("SolNode1", Tier=1),),
+        skills={"LPS_PILOTING": 5},
+    )
+    assert changes_of(plan) == [(NODE, 1, True), (PILOTING, 5, False)]
+    assert plan.unconfirmed == ()
+    assert plan.offers_import
+    result = apply_import(conn, plan, tmp_path / "b")
+    assert (result.sources_raised, result.marks_removed) == (2, 0)
+    assert stored_values(conn) == {NODE: (1, 1, 0, 0), PILOTING: (5, 0, 0, 0)}
+    assert account_mastery(conn).total == points + 1_500
+    assert account_mastery(conn).marked_sources == 0
+
+
+def test_a_confirmation_that_leaves_the_total_alone_is_a_change(
+    conn, tmp_path
+) -> None:
+    marked_catalog(conn)
+    database.set_source_marks(conn, NODE, level=1)
+    plan = planned(conn, XP, missions=(mission("SolNode1"),))
+    assert changes_of(plan) == [(NODE, 1, False)]
+    apply_import(conn, plan, tmp_path / "b")
+    assert stored_values(conn) == {NODE: (1, 0, 0, 0)}
+    assert database.get_profile_import_state(conn).imported_at != (
+        "2026-08-26T00:00:00Z"
+    )
+
+
+def test_partial_confirmation_keeps_the_rest_marked(conn, tmp_path) -> None:
+    marked_catalog(conn)
+    database.set_source_marks(conn, NODE, steel_path=True)
+    database.set_source_marks(conn, PILOTING, level=8)
+    plan = planned(
+        conn, XP, missions=(mission("SolNode1"),), skills={"LPS_PILOTING": 5}
+    )
+    assert unconfirmed_of(plan) == [(NODE, 0, True), (PILOTING, 8, False)]
+    apply_import(conn, plan, tmp_path / "b")
+    assert stored_values(conn) == {NODE: (1, 0, 0, 1), PILOTING: (5, 0, 8, 0)}
+
+
+def test_unconfirmed_marks_are_kept_unless_asked(conn, tmp_path) -> None:
+    marked_catalog(conn)
+    set_stored(conn, PILOTING, 4, 0, 6, 0)
+    set_stored(conn, NODE, 0, 0, 1, 1)
+    set_stored(conn, "de:Gone", 0, 0, 1, 0)  # no catalog knows it
+    plan = planned(conn, XP, missions=(mission("EarthToVenusJunction"),))
+    assert unconfirmed_of(plan) == [
+        ("de:Gone", 1, False),
+        (NODE, 1, True),
+        (PILOTING, 6, False),
+    ]
+    apply_import(conn, plan, tmp_path / "b")
+    assert stored_values(conn) == {
+        "de:Gone": (0, 0, 1, 0),
+        NODE: (0, 0, 1, 1),
+        PILOTING: (4, 0, 6, 0),
+        JUNCTION: (1, 0, 0, 0),
+    }
+
+    again = planned(conn, XP, missions=(mission("EarthToVenusJunction"),))
+    assert not again.offers_import
+    assert again.offers(remove_unconfirmed=True)
+    result = apply_import(conn, again, tmp_path / "b", remove_unconfirmed=True)
+    assert result.marks_removed == 3
+    assert stored_values(conn) == {PILOTING: (4, 0, 0, 0), JUNCTION: (1, 0, 0, 0)}
+
+
+def test_removing_marks_can_be_the_only_change(
+    conn, tmp_path, monkeypatch
+) -> None:
+    marked_catalog(conn)
+    times = iter(["2026-09-01T00:00:00Z", "2026-09-02T00:00:00Z"])
+    monkeypatch.setattr(profile_import, "utc_now", lambda: next(times))
+    apply_import(conn, planned(conn, XP), tmp_path / "b")
+    database.set_source_marks(conn, NODE, level=1)
+    plan = planned(conn, XP)
+    assert not plan.offers_import
+    before = personal_rows(conn)
+    with pytest.raises(ProfileImportError):
+        apply_import(conn, plan, tmp_path / "unused")
+    assert not (tmp_path / "unused").exists()
+    assert personal_rows(conn) == before
+    apply_import(conn, plan, tmp_path / "b2", remove_unconfirmed=True)
+    assert stored_values(conn) == {}
+    assert database.get_profile_import_state(conn).imported_at == (
+        "2026-09-02T00:00:00Z"
+    )
+    assert len(list((tmp_path / "b2").glob("*.db"))) == 1
+
+
+def test_a_file_without_sources_leaves_marks_alone(conn, tmp_path) -> None:
+    marked_catalog(conn)
+    database.set_source_marks(conn, NODE, level=1)
+    plan = planned(conn, XP, drop=("Missions",))
+    assert plan.unconfirmed == ()
+    assert not plan.offers(remove_unconfirmed=False)
+    with pytest.raises(ProfileImportError):
+        apply_import(conn, plan, tmp_path / "b", remove_unconfirmed=True)
+    assert stored_values(conn) == {NODE: (0, 0, 1, 0)}
+
+
+def test_a_stale_plan_removes_only_what_it_listed(conn, tmp_path) -> None:
+    marked_catalog(conn)
+    database.set_source_marks(conn, NODE, level=1)
+    database.set_source_marks(conn, PILOTING, level=3)
+    database.set_source_marks(conn, RIDING, level=2)
+    plan = planned(conn, XP)
+    # Meanwhile one mark grew, one was confirmed, and one is new.
+    database.set_source_marks(conn, PILOTING, level=5)
+    database.set_source_marks(conn, JUNCTION, level=1)
+    apply_import(
+        conn, planned(conn, XP, skills={"LPS_DRIFT_RIDING": 2}), tmp_path / "b"
+    )
+    result = apply_import(conn, plan, tmp_path / "b", remove_unconfirmed=True)
+    assert result.marks_removed == 1
+    assert stored_values(conn) == {
+        PILOTING: (0, 0, 5, 0),
+        RIDING: (2, 0, 0, 0),
+        JUNCTION: (0, 0, 1, 0),
+    }
+
+
+def test_removing_a_level_mark_never_leaves_a_steel_path_without_it(
+    conn, tmp_path
+) -> None:
+    marked_catalog(conn)
+    database.set_source_marks(conn, NODE, level=1)
+    plan = planned(conn, XP)
+    database.set_source_marks(conn, NODE, steel_path=True)
+    apply_import(conn, plan, tmp_path / "b", remove_unconfirmed=True)
+    assert stored_values(conn) == {}
+
+
+def test_failure_while_removing_marks_rolls_back_everything(
+    conn, tmp_path, monkeypatch
+) -> None:
+    marked_catalog(conn)
+    database.set_source_marks(conn, NODE, level=1)
+    database.set_source_marks(conn, PILOTING, level=3)
+    before = personal_rows(conn)
+    plan = planned(
+        conn, (ITEM_ALPHA, 450_000), missions=(mission("EarthToVenusJunction"),)
+    )
+    real = profile_import.remove_source_marks
+
+    def fail_after_writing(*args, **kwargs):
+        real(*args, **kwargs)
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(profile_import, "remove_source_marks", fail_after_writing)
+    with pytest.raises(sqlite3.OperationalError):
+        apply_import(conn, plan, tmp_path / "b", remove_unconfirmed=True)
+    assert personal_rows(conn) == before
+
+
+@pytest.mark.parametrize(("player_level", "missing"), [(0, False), (1, True)])
+def test_player_level_check_leaves_marks_out(
+    conn, player_level: int, missing: bool
+) -> None:
+    marked_catalog(conn)
+    database.set_source_marks(conn, PILOTING, level=10)  # rank 2, if it counted
+    plan = planned(conn, XP, level=player_level)
+    assert plan.reached_rank == 0
     assert plan.missing_mastery is missing
